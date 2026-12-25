@@ -47,11 +47,12 @@ LOCK_FILE = SCRIPT_DIR / ".watch_tasks_agy.lock"
 WEB_CONFIG_FILE = SCRIPT_DIR / ".watch_tasks_web_config.json"
 HISTORY_FILE = SCRIPT_DIR / ".watch_tasks_history.json"
 RATE_STATE_FILE = SCRIPT_DIR / ".watch_tasks_rate_state.json"
+OVERFLOW_QUEUE_FILE = SCRIPT_DIR / ".watch_tasks_overflow_queue.json"
 LOG_DIR = SCRIPT_DIR / "watch_tasks_logs"
 RESUBMIT_WORKTREE_DIR = WORKTREES_DIR / "resubmit-runner"
 UPDATE_BACKUP_DIR = SCRIPT_DIR / ".update_backup"
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 DEFAULT_GITHUB_REPO = "SeraphinaXaihi/goldbach-watch-console"
 GITHUB_REPO = (os.environ.get("GOLDBACH_WATCH_GITHUB_REPO") or DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
 UPDATE_WHITELIST_FILES: tuple[str, ...] = (
@@ -4117,6 +4118,104 @@ def save_rate_state(
         log(f"警告：保存限流补交状态 {path.name} 失败: {exc}")
 
 
+def infer_workbench_from_task_id(
+    task_id: str,
+    known_desks: list[str] | tuple[str, ...] | None = None,
+) -> str | None:
+    """根据题目代号前缀自动推断所属研究台（按研究台名长度降序匹配，防前缀冲突）。"""
+    tid = str(task_id or "").strip().lower()
+    if not tid:
+        return None
+    desks = list(known_desks) if known_desks else list(DEFAULT_PROBLEMS)
+    ordered = sorted({str(d).strip().lower() for d in desks if str(d).strip()}, key=len, reverse=True)
+    for desk in ordered:
+        for prefix in (f"l-{desk}-", f"t-{desk}-", f"c-{desk}-", f"{desk}-"):
+            if tid.startswith(prefix):
+                return desk
+    return None
+
+
+def load_overflow_queue(path: Path = OVERFLOW_QUEUE_FILE) -> list[dict[str, Any]]:
+    """从本地持久化文件恢复溢出接力队列（文件缺失或损坏时安全降级为空列表，绝不阻断启动）。"""
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        raw_items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else None)
+        if not isinstance(raw_items, list):
+            log(f"警告：溢出接力队列持久化文件 {path.name} 格式异常，已降级为空队列。")
+            return []
+        now_ts = time.time()
+        now_mono = time.monotonic()
+        restored: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+        for raw in raw_items:
+            if not isinstance(raw, dict):
+                continue
+            prob = str(raw.get("problem") or "").strip()
+            item = raw.get("item")
+            if not isinstance(item, dict):
+                continue
+            tid = str(item.get("id") or "").strip()
+            if not prob or not tid:
+                continue
+            key = (prob, tid)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            enq_ts = raw.get("enqueued_ts")
+            if isinstance(enq_ts, (int, float)) and float(enq_ts) > 0:
+                elapsed = max(0.0, now_ts - float(enq_ts))
+                enq_mono = now_mono - elapsed
+                ts_val = float(enq_ts)
+            else:
+                enq_mono = now_mono
+                ts_val = now_ts
+            restored.append({
+                "problem": prob,
+                "item": dict(item),
+                "enqueued_mono": enq_mono,
+                "enqueued_ts": ts_val,
+                "enqueued_at": str(raw.get("enqueued_at") or now_str()),
+            })
+        return restored
+    except Exception as exc:
+        log(f"警告：读取溢出接力队列持久化文件 {path.name} 失败，已安全降级为空队列（{exc}）")
+        return []
+
+
+def save_overflow_queue(entries: list[dict[str, Any]], path: Path = OVERFLOW_QUEUE_FILE) -> None:
+    """将溢出接力队列原子写入本地 JSON 文件（临时文件 + os.replace）。"""
+    try:
+        now_ts = time.time()
+        now_mono = time.monotonic()
+        serializable: list[dict[str, Any]] = []
+        for e in entries:
+            if not isinstance(e, dict):
+                continue
+            prob = str(e.get("problem") or "").strip()
+            item = e.get("item")
+            if not prob or not isinstance(item, dict) or not str(item.get("id") or "").strip():
+                continue
+            enq_ts = e.get("enqueued_ts")
+            if not isinstance(enq_ts, (int, float)) or float(enq_ts) <= 0:
+                enq_mono = float(e.get("enqueued_mono") or now_mono)
+                enq_ts = max(0.0, now_ts - max(0.0, now_mono - enq_mono))
+            serializable.append({
+                "problem": prob,
+                "item": item,
+                "enqueued_at": str(e.get("enqueued_at") or now_str()),
+                "enqueued_ts": round(float(enq_ts), 3),
+            })
+        _atomic_write_json(path, {
+            "updated_at": now_str(),
+            "count": len(serializable),
+            "items": serializable,
+        })
+    except Exception as exc:
+        log(f"警告：保存溢出接力队列 {path.name} 失败: {exc}")
+
+
 class MonitorEngine:
     """线程安全的多研究台监控与调度核心引擎，同时服务于 CLI 模式与本地 Web 控制台模式。"""
 
@@ -4130,6 +4229,7 @@ class MonitorEngine:
         state_path: Path = STATE_FILE,
         lock_path: Path = LOCK_FILE,
         rate_state_path: Path = RATE_STATE_FILE,
+        overflow_queue_path: Path = OVERFLOW_QUEUE_FILE,
         hourly_accept_limit: int = DEFAULT_HOURLY_ACCEPT_LIMIT,
     ) -> None:
         self._persist_config = persist_config
@@ -4137,6 +4237,7 @@ class MonitorEngine:
         self._history_path = history_path
         self._state_path = state_path
         self._rate_state_path = rate_state_path
+        self._overflow_queue_path = overflow_queue_path
         self._hourly_accept_limit = max(1, int(hourly_accept_limit))
         self._cfg_lock = threading.Lock()
         base = default_engine_config()
@@ -4167,7 +4268,7 @@ class MonitorEngine:
         self._watchdog_thread: threading.Thread | None = None
 
         self._overflow_lock = threading.Lock()
-        self._overflow_queue: list[dict[str, Any]] = []
+        self._overflow_queue: list[dict[str, Any]] = load_overflow_queue(self._overflow_queue_path)
         self._last_overflow_reconcile_mono: float = 0.0
         self._reconcile_lock = threading.Lock()
         self._patrol_stop = threading.Event()
@@ -4566,11 +4667,16 @@ class MonitorEngine:
             on_rate_limited=self.enqueue_resubmit_task,
         )
 
+    def _persist_overflow_queue_locked(self) -> None:
+        if self._persist_config or self._overflow_queue_path != OVERFLOW_QUEUE_FILE:
+            save_overflow_queue(self._overflow_queue, self._overflow_queue_path)
+
     def _pop_next_overflow(self) -> dict[str, Any] | None:
         res: dict[str, Any] | None = None
         with self._overflow_lock:
             if self._overflow_queue:
                 res = self._overflow_queue.pop(0)
+                self._persist_overflow_queue_locked()
         if res is not None:
             self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
         return res
@@ -4807,6 +4913,7 @@ class MonitorEngine:
                     kept.append(entry)
             if removed_items:
                 self._overflow_queue = kept
+                self._persist_overflow_queue_locked()
 
         if removed_items:
             for prob, tid, reason in removed_items:
@@ -5424,6 +5531,7 @@ class MonitorEngine:
             if scale_info is not None and self.status != "running":
                 with self._overflow_lock:
                     self._overflow_queue.insert(0, entry)
+                    self._persist_overflow_queue_locked()
                 self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
                 return False
             mcfg = self.get_resolved_model()
@@ -5456,6 +5564,7 @@ class MonitorEngine:
                     if self.get_config().get("overflow_enabled", True):
                         with self._overflow_lock:
                             self._overflow_queue.insert(0, entry)
+                            self._persist_overflow_queue_locked()
                         self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
                     if allow_defer and self._new_dispatch_active > 0:
                         self._defer_slot_locked(released_slot)
@@ -5606,6 +5715,7 @@ class MonitorEngine:
                             )
                         else:
                             now_mono = time.monotonic()
+                            now_ts = time.time()
                             enqueued_at = now_str()
                             enqueued_count = 0
                             skipped_by_cap = 0
@@ -5622,10 +5732,13 @@ class MonitorEngine:
                                         "problem": prob,
                                         "item": c,
                                         "enqueued_mono": now_mono,
+                                        "enqueued_ts": now_ts,
                                         "enqueued_at": enqueued_at,
                                     })
                                     existing_keys.add(key)
                                     enqueued_count += 1
+                                if enqueued_count > 0:
+                                    self._persist_overflow_queue_locked()
                                 q_len = len(self._overflow_queue)
                             self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
                             cap_note = f"；达到排队上限（{ov_max}），已略过其余 {skipped_by_cap} 题" if skipped_by_cap > 0 else ""
@@ -5860,6 +5973,11 @@ class MonitorEngine:
         self._prepare_workspace_once()
         self._ensure_patrol_worker_started()
         self._ensure_resubmit_worker_started()
+        with self._overflow_lock:
+            restored_ov = len(self._overflow_queue)
+        if restored_ov > 0:
+            log(f"[控制台] 已从本地恢复 {restored_ov} 道持久化排队题，后台独立巡检将自动核验状态。")
+            self._patrol_wake.set()
         self._trigger_periodic_prewarms(initial=True)
         if self.agy_bin:
             threading.Thread(target=self.refresh_models, daemon=True, name="standby-models-fetch").start()
@@ -5891,6 +6009,11 @@ class MonitorEngine:
         self._ensure_watchdog_started()
         self._ensure_patrol_worker_started()
         self._ensure_resubmit_worker_started()
+        with self._overflow_lock:
+            restored_ov = len(self._overflow_queue)
+        if restored_ov > 0:
+            log(f"[控制台] 已从本地恢复 {restored_ov} 道持久化排队题，后台独立巡检将自动核验状态。")
+            self._patrol_wake.set()
         self._trigger_periodic_prewarms(initial=True)
         with self._quota_lock:
             quota_fresh = bool(self._quota.get("available")) and (time.time() - float(self._quota.get("updated_ts") or 0.0)) < 30.0
@@ -6156,6 +6279,8 @@ class MonitorEngine:
                 if not (str(e.get("problem")) == problem and str(e.get("item", {}).get("id")) == task_id)
             ]
             removed = len(self._overflow_queue) < before
+            if removed:
+                self._persist_overflow_queue_locked()
             ov_snap = self._build_overflow_snapshot_locked()
         q_len = len(ov_snap)
         if removed:
@@ -6180,6 +6305,7 @@ class MonitorEngine:
                 entry = self._overflow_queue.pop(idx)
                 self._overflow_queue.insert(0, entry)
                 moved = True
+                self._persist_overflow_queue_locked()
             ov_snap = self._build_overflow_snapshot_locked()
         q_len = len(ov_snap)
         if moved:
@@ -6253,6 +6379,7 @@ class MonitorEngine:
                     e for e in self._overflow_queue
                     if not (str(e.get("problem") or "") == prob and str((e.get("item") or {}).get("id") or "") == tid_clean)
                 ]
+                self._persist_overflow_queue_locked()
             log(f"[队列清理] 手动派发复核未通过，已移出 [{prob}] {tid_clean}（原因：{invalid_reason}）")
             self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
             return {"ok": False, "removed": True, "error": f"题目已失效并从队列移出：{invalid_reason}"}
@@ -6319,6 +6446,7 @@ class MonitorEngine:
                     if str(e.get("problem") or "") == prob and str((e.get("item") or {}).get("id") or "") == tid_clean:
                         removed_entry = self._overflow_queue.pop(i)
                         removed_pos = i
+                        self._persist_overflow_queue_locked()
                         break
             if removed_entry is None:
                 return {"ok": False, "error": f"题目 {tid_clean} 已不在接力队列中（可能已被其他槽位接力或移除）"}
@@ -6341,6 +6469,7 @@ class MonitorEngine:
                 with self._overflow_lock:
                     insert_at = min(removed_pos if removed_pos is not None else 0, len(self._overflow_queue))
                     self._overflow_queue.insert(insert_at, removed_entry)
+                    self._persist_overflow_queue_locked()
                 return {"ok": False, "error": f"槽位 #{chosen_slot} 抢占失败（可能已被占用或该题正在运行中）"}
 
         log(f"[手动派发] 已将排队任务 [{prob}] {tid_clean} 派发至槽位 #{chosen_slot}")
@@ -6356,6 +6485,142 @@ class MonitorEngine:
             "slots": slots_snap,
             "overflow_queue": ov_snap,
             "message": f"已派发至槽位 #{chosen_slot}",
+        }
+
+    def add_manual_task_by_id(
+        self,
+        task_id: str,
+        workbench: str | None = None,
+    ) -> dict[str, Any]:
+        """按题目代号零 Token 校验开放/待核验状态后手动加入溢出接力队列并原子落盘。"""
+        tid_clean = str(task_id or "").strip()
+        if not tid_clean:
+            return {"ok": False, "error": "请输入题目代号（例如 L-goldbach-...）"}
+        if self._stop_event.is_set() or self.status == "stopping":
+            return {"ok": False, "error": "引擎正在关闭中，无法加入排队"}
+
+        cfg = self.get_config()
+        if not bool(cfg.get("overflow_enabled", True)):
+            return {"ok": False, "error": "溢出接力队列已关闭，请先在设置中开启后再手动入队"}
+
+        known_desks = list(dict.fromkeys([*DEFAULT_PROBLEMS, *(cfg.get("problems") or [])]))
+        wb_raw = str(workbench or "").strip().lower()
+        if wb_raw and wb_raw != "auto":
+            prob = wb_raw
+        else:
+            inferred = infer_workbench_from_task_id(tid_clean, known_desks)
+            if not inferred:
+                return {"ok": False, "error": f"无法根据题号 {tid_clean} 自动识别研究台，请手动选择所属研究台"}
+            prob = inferred
+
+        # 前置去重与上限检查（避免无谓网络请求）
+        if (prob, tid_clean) in self.guard.active_task_keys():
+            return {"ok": False, "error": f"[{prob}] {tid_clean} 当前已在活跃槽位攻关中，无需重复入队"}
+        ov_max = int(cfg.get("overflow_max_size", 0) or 0)
+        with self._overflow_lock:
+            if any(str(e.get("problem") or "") == prob and str((e.get("item") or {}).get("id") or "") == tid_clean for e in self._overflow_queue):
+                return {"ok": False, "error": f"[{prob}] {tid_clean} 已在溢出接力队列中"}
+            if ov_max > 0 and len(self._overflow_queue) >= ov_max:
+                return {"ok": False, "error": f"溢出接力队列已达上限（{ov_max} 题），请先移出其他题目或调大上限"}
+
+        site = str(cfg.get("site") or DEFAULT_SITE)
+        limit = int(cfg.get("limit") or 100)
+        allow_pending = bool(cfg.get("allow_pending"))
+
+        # 1. 无黑框零 Token 拉取单题详情（prepare），核查存在性与关闭状态
+        try:
+            prep_data = run_goldbach_cli(["prepare", tid_clean, "--problem", prob], site=site, timeout=25, cwd=WORK_DIR)
+        except Exception as exc:
+            err_text = str(exc)
+            low = err_text.lower()
+            if "409" in low or "task_closed" in low or "already proved" in low:
+                return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已关闭或已通过（409 task_closed），未入队"}
+            if "404" in low or "not found" in low:
+                return {"ok": False, "error": f"未在研究台 [{prob}] 找到题目 {tid_clean}，请核对题号与研究台"}
+            return {"ok": False, "error": f"核验题目 [{prob}] {tid_clean} 失败：{_truncate_error_summary(err_text, 140)}"}
+
+        gap_detail = prep_data.get("gap") if isinstance(prep_data.get("gap"), dict) else (prep_data if isinstance(prep_data, dict) else None)
+        if not isinstance(gap_detail, dict):
+            return {"ok": False, "error": f"未在研究台 [{prob}] 获取到有效题目详情：{tid_clean}"}
+
+        st_detail = str(gap_detail.get("status") or "").strip().lower()
+        if gap_detail.get("proved") is True or st_detail in _CLOSED_TASK_STATUSES:
+            return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已通过或已关闭（status={st_detail or 'proved'}），未入队"}
+
+        # 2. 轻量补充实时列表元数据（核实实时积分与 pending_verifications）
+        live_meta: dict[str, Any] | None = None
+        tasks_map = self._fetch_overflow_desk_tasks(prob, site, limit)
+        if tasks_map is not None:
+            live_meta = tasks_map.get(tid_clean)
+            if live_meta is not None:
+                st_live = str(live_meta.get("status") or "").strip().lower()
+                if live_meta.get("proved") is True or st_live in _CLOSED_TASK_STATUSES:
+                    return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已通过或已关闭（status={st_live or 'proved'}），未入队"}
+            elif len(tasks_map) < limit:
+                return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已不在开放任务池中（可能已关闭），未入队"}
+
+        pv = _extract_pending_verifications(gap_detail, live_meta)
+        if not allow_pending and pv is not None and pv > 0:
+            return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已有待核验提交（pending={pv}），已按防撞车规则拦截"}
+
+        tpl = str(prep_data.get("template") or "") if isinstance(prep_data, dict) else ""
+        snap = _build_prepare_snapshot(gap_detail, template=tpl)
+        fp_tag = match_exact_fastpass_difficulty_tag(gap_detail) or match_exact_zh_difficulty_tag(gap_detail) or ""
+        pts = (
+            live_meta.get("points") if isinstance(live_meta, dict) and isinstance(live_meta.get("points"), int) else (
+                gap_detail.get("points") if isinstance(gap_detail.get("points"), int) else (
+                    gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) else None
+                )
+            )
+        )
+        rep = self._extract_reported_users(live_meta)
+        if rep is None:
+            rep = self._extract_reported_users(gap_detail)
+
+        item = {
+            "id": tid_clean,
+            "points": pts,
+            "role": str(gap_detail.get("role") or (live_meta.get("role") if isinstance(live_meta, dict) else "") or ""),
+            "reported_users": rep,
+            "pending_verifications": pv,
+            "plain_zh": snap.get("plain_zh") or "",
+            "fastpass_difficulty_tag": fp_tag,
+            "prepare_snapshot": snap,
+        }
+
+        now_mono = time.monotonic()
+        now_ts = time.time()
+        enq_at = now_str()
+        with self._overflow_lock:
+            if (prob, tid_clean) in self.guard.active_task_keys():
+                return {"ok": False, "error": f"[{prob}] {tid_clean} 刚刚已进入活跃槽位攻关"}
+            if any(str(e.get("problem") or "") == prob and str((e.get("item") or {}).get("id") or "") == tid_clean for e in self._overflow_queue):
+                return {"ok": False, "error": f"[{prob}] {tid_clean} 已在溢出接力队列中"}
+            if ov_max > 0 and len(self._overflow_queue) >= ov_max:
+                return {"ok": False, "error": f"溢出接力队列已达上限（{ov_max} 题）"}
+            self._overflow_queue.append({
+                "problem": prob,
+                "item": item,
+                "enqueued_mono": now_mono,
+                "enqueued_ts": now_ts,
+                "enqueued_at": enq_at,
+            })
+            self._persist_overflow_queue_locked()
+            ov_snap = self._build_overflow_snapshot_locked()
+
+        self._register_log_sink()
+        self._ensure_patrol_worker_started()
+        pts_note = f"，{pts} 分" if isinstance(pts, int) else ""
+        tag_note = f"，{fp_tag}" if fp_tag else ""
+        log(f"[手动入队] 已将 [{prob}] {tid_clean} 加入溢出接力队列（当前待补位 {len(ov_snap)} 题{pts_note}{tag_note}）。")
+        self.events.publish("state", {"overflow_queue": ov_snap})
+        added_view = next((x for x in ov_snap if x.get("problem") == prob and x.get("task_id") == tid_clean), None)
+        return {
+            "ok": True,
+            "task": added_view or {"problem": prob, "task_id": tid_clean, "points": pts, "fastpass_tag": fp_tag},
+            "queue_length": len(ov_snap),
+            "overflow_queue": ov_snap,
+            "message": f"已将 [{prob}] {tid_clean} 加入排队",
         }
 
     @staticmethod
@@ -6390,12 +6655,12 @@ class MonitorEngine:
 
     @staticmethod
     def _fetch_backlog_v3_difficulty_tasks(problem: str, site: str) -> dict[str, dict[str, Any]]:
-        """当不限积分导致粗筛候选极多时，用 v3 tasks -q 服务端检索补齐带中文难度标签的全部分值段开放题。"""
+        """用 v3 tasks -q 服务端检索补齐带中文难度标签的全部分值段开放题（不限积分）。"""
         found: dict[str, dict[str, Any]] = {}
         for q_tag in FASTPASS_DIFFICULTY_EXACT_TAGS:
             try:
                 data = run_goldbach_cli(
-                    ["v3", "tasks", "--desk", problem, "--status", "open", "--ready", "--limit", "50", "-q", q_tag, "--json"],
+                    ["v3", "tasks", "--desk", problem, "--status", "open", "--ready", "--limit", "200", "-q", q_tag, "--json"],
                     site=site,
                     timeout=20,
                     cwd=WORK_DIR,
@@ -6428,13 +6693,12 @@ class MonitorEngine:
         return out
 
     def _run_backlog_scan_and_dispatch(self, *, dry_run: bool = False) -> dict[str, Any]:
-        """执行存量开放题检索（全量拉取 + 精确匹配中文题面 难度：简单/中等/困难），自动入槽并把余题转入接力队列。"""
+        """执行存量开放题检索（不限积分，全量拉取 + 精确匹配中文题面 难度：简单/中等/困难），自动入槽并把余题转入接力队列。"""
         t0 = time.monotonic()
         cfg = self.get_config()
         mcfg = self.get_resolved_model()
         problems: list[str] = list(cfg["problems"])
         site = str(cfg.get("site") or DEFAULT_SITE)
-        max_points = int(cfg.get("max_points") or 0)
         allow_pending = bool(cfg.get("allow_pending"))
         include_conjectures = bool(cfg.get("include_conjectures"))
         ov_enabled = bool(cfg.get("overflow_enabled", True))
@@ -6443,7 +6707,7 @@ class MonitorEngine:
 
         log(
             f"[存量扫荡] 开始全量扫描 {len(problems)} 个已启用研究台的存量开放题"
-            f"（匹配中文题面：难度：简单 / 难度：中等 / 难度：困难，积分上限={max_points if max_points > 0 else '不限'}）..."
+            f"（匹配中文题面：难度：简单 / 难度：中等 / 难度：困难，不限积分）..."
         )
 
         # 收集当前活跃槽位与排队区已有题目，严格去重（绝不触碰 self._seen_by_problem 基线）
@@ -6490,9 +6754,6 @@ class MonitorEngine:
                         continue
                     if not is_candidate_id(tid, include_conjectures=include_conjectures):
                         continue
-                    pts = meta.get("points")
-                    if max_points > 0 and isinstance(pts, int) and pts > max_points:
-                        continue
                     if not allow_pending:
                         pv = _extract_pending_verifications(meta)
                         if pv is not None and pv > 0:
@@ -6501,21 +6762,30 @@ class MonitorEngine:
                     if rep is not None and rep > 0:
                         continue
                     desk_items.append(meta)
-                # 优先检查积分较低的粗筛候选；若单台粗筛超 40 题（如 max_points=0 不限分），补用服务端 -q 检索防漏
+                # 优先检查积分较低的粗筛候选；同时对大池研究台用服务端 v3 -q 补齐所有分值段含中文难度标签的开放题
                 desk_items.sort(key=lambda m: (m.get("points") if isinstance(m.get("points"), int) else 999999, str(m.get("id") or "")))
                 selected_by_id: dict[str, dict[str, Any]] = {str(m["id"]): m for m in desk_items[:40]}
                 if len(desk_items) > 40:
                     for tid, v3_meta in self._fetch_backlog_v3_difficulty_tasks(prob, site).items():
-                        if (prob, tid) in existing_keys or tid in selected_by_id:
+                        if (prob, tid) in existing_keys:
                             continue
                         if v3_meta.get("hard_flag") or v3_meta.get("challenge_only"):
                             continue
                         if not is_candidate_id(tid, include_conjectures=include_conjectures):
                             continue
-                        pts = v3_meta.get("points")
-                        if max_points > 0 and isinstance(pts, int) and pts > max_points:
+                        base_meta = tmap.get(tid) if isinstance(tmap.get(tid), dict) else {}
+                        merged_meta = {**base_meta, **v3_meta}
+                        st_v3 = str(merged_meta.get("status") or "open").strip().lower()
+                        if merged_meta.get("proved") is True or st_v3 in _CLOSED_TASK_STATUSES or (st_v3 and st_v3 != "open"):
                             continue
-                        selected_by_id[tid] = v3_meta
+                        if not allow_pending:
+                            pv = _extract_pending_verifications(merged_meta)
+                            if pv is not None and pv > 0:
+                                continue
+                        rep = self._extract_reported_users(merged_meta)
+                        if rep is not None and rep > 0:
+                            continue
+                        selected_by_id[tid] = merged_meta
                 for meta in selected_by_id.values():
                     coarse_candidates.append((prob, meta))
 
@@ -6563,8 +6833,6 @@ class MonitorEngine:
             pts = meta.get("points") if isinstance(meta.get("points"), int) else (
                 gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) else None
             )
-            if max_points > 0 and isinstance(pts, int) and pts > max_points:
-                return None
 
             snap = _build_prepare_snapshot(gap_detail, template=str(gap_detail.get("_prepare_template") or ""))
             item = {
@@ -6644,6 +6912,7 @@ class MonitorEngine:
                         skipped_overflow = len(overflow_candidates)
                     else:
                         now_mono = time.monotonic()
+                        now_ts = time.time()
                         enq_at = now_str()
                         active_now = self.guard.active_task_keys()
                         with self._overflow_lock:
@@ -6659,10 +6928,13 @@ class MonitorEngine:
                                     "problem": prob,
                                     "item": item,
                                     "enqueued_mono": now_mono,
+                                    "enqueued_ts": now_ts,
                                     "enqueued_at": enq_at,
                                 })
                                 q_keys.add(key)
                                 queued_count += 1
+                            if queued_count > 0:
+                                self._persist_overflow_queue_locked()
             finally:
                 with self._dispatch_lock:
                     self._new_dispatch_active = max(0, self._new_dispatch_active - 1)
@@ -6755,9 +7027,11 @@ class MonitorEngine:
             if not ov_enabled and self._overflow_queue:
                 cleared_ov = len(self._overflow_queue)
                 self._overflow_queue.clear()
+                self._persist_overflow_queue_locked()
             elif ov_enabled and ov_max > 0 and len(self._overflow_queue) > ov_max:
                 trimmed_ov = len(self._overflow_queue) - ov_max
                 self._overflow_queue = self._overflow_queue[:ov_max]
+                self._persist_overflow_queue_locked()
         if cleared_ov > 0:
             log(f"[控制台] 溢出接力已关闭，已清空当前队列中的 {cleared_ov} 道排队题。")
         elif trimmed_ov > 0:
@@ -6915,6 +7189,11 @@ class MonitorEngine:
         self._ensure_watchdog_started()
         self._ensure_patrol_worker_started()
         self._ensure_resubmit_worker_started()
+        with self._overflow_lock:
+            restored_ov = len(self._overflow_queue)
+        if restored_ov > 0:
+            log(f"[控制台] 已从本地恢复 {restored_ov} 道持久化排队题，后台独立巡检将自动核验状态。")
+            self._patrol_wake.set()
         self._trigger_periodic_prewarms(initial=True)
         with self._status_lock:
             self._status = "running"

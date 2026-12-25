@@ -693,6 +693,16 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
                 res = eng.dispatch_queued_task(tid, slot_idx=slot_idx, workbench=wb)
                 self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
                 return
+            if path == "/api/queue/add_by_id":
+                body = self._read_json_body()
+                tid = str(body.get("task_id") or "").strip()
+                wb = str(body.get("workbench") or body.get("problem") or "").strip() or None
+                if not tid:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "缺少必填字段 task_id"})
+                    return
+                res = eng.add_manual_task_by_id(tid, workbench=wb)
+                self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+                return
             if path == "/api/tasks/scan_dispatch":
                 res = eng.scan_and_dispatch_open_tasks()
                 self._send_json(HTTPStatus.OK, res)

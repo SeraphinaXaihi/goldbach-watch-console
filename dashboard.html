@@ -1031,6 +1031,34 @@
     }
 
     /* Overflow Queue */
+    .queue-add-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 10px;
+      flex-wrap: nowrap;
+    }
+    .queue-add-bar .input {
+      flex: 1 1 auto;
+      min-width: 0;
+      height: 30px;
+      padding: 4px 9px;
+      font-size: 12px;
+    }
+    .queue-add-bar .select {
+      flex: 0 0 auto;
+      width: 108px;
+      height: 30px;
+      padding: 3px 22px 3px 8px;
+      font-size: 11.5px;
+    }
+    .queue-add-bar .btn {
+      flex: 0 0 auto;
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
     .queue-list {
       display: flex;
       flex-direction: column;
@@ -1721,7 +1749,7 @@
         </div>
         <div class="brand-title">
           <span>Goldbach Watch Console</span>
-          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.1</button>
+          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.2</button>
           <button id="btnUpdateBadge" class="update-pill tabular" type="button" style="display:none;" title="点击查看新版本详情并一键无感更新">
             <span class="dot dot-pulse"></span>
             <span id="updateBadgeText">发现新版本</span>
@@ -1949,6 +1977,13 @@
             </div>
           </div>
           <div class="card-bd">
+            <form id="queueManualAddForm" class="queue-add-bar" autocomplete="off">
+              <input id="inputManualTaskId" class="input mono" type="text" placeholder="输入题目代号，如 L-goldbach-..." aria-label="输入题目代号" />
+              <select id="selectManualWorkbench" class="select" aria-label="选择研究台" title="默认按题号前缀自动识别研究台">
+                <option value="">自动识别</option>
+              </select>
+              <button id="btnManualQueueAdd" class="btn btn-sm btn-primary" type="submit">加入排队</button>
+            </form>
             <div id="queueList" class="queue-list"></div>
           </div>
         </div>
@@ -2260,7 +2295,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.0.1</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.0.2</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -2945,7 +2980,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.1").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.2").replace(/^v/i, "");
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
 
@@ -2967,7 +3002,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.1").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.2").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -3722,6 +3757,17 @@
           pill.className = `pill tabular ${items.length > 0 ? "pill-amber" : "pill-slate"}`;
         }
 
+        const addInput = $("inputManualTaskId");
+        const addSel = $("selectManualWorkbench");
+        const addBtn = $("btnManualQueueAdd");
+        const addDisabled = !ovEnabled || Boolean(app.manualQueueAdding) || app.shuttingDown;
+        if (addInput) addInput.disabled = addDisabled;
+        if (addSel) addSel.disabled = addDisabled;
+        if (addBtn) {
+          addBtn.disabled = addDisabled;
+          addBtn.textContent = app.manualQueueAdding ? "核验中..." : "加入排队";
+        }
+
         if (!ovEnabled) {
           closeQueueDispatchPopover();
           $("queueList").innerHTML = `<div class="empty-state">溢出接力已关闭，可在设置中重新开启</div>`;
@@ -3781,6 +3827,18 @@
         const totalSeen = desks.reduce((acc, d) => acc + Number(d.seen_count || 0), 0);
         $("desksMeta").textContent = `${enabledCount}/${desks.length} 启用 · 基线 ${totalSeen}`;
 
+        const wbSel = $("selectManualWorkbench");
+        if (wbSel && desks.length) {
+          const prevVal = wbSel.value || "";
+          const opts = [`<option value="">自动识别</option>`].concat(
+            desks.map((d) => `<option value="${escHtml(d.problem)}">${escHtml(d.problem)}</option>`)
+          );
+          wbSel.innerHTML = opts.join("");
+          if (prevVal && desks.some((d) => d.problem === prevVal)) {
+            wbSel.value = prevVal;
+          }
+        }
+
         $("desksGrid").innerHTML = desks.map((d) => {
           const hasErr = Boolean(d.last_error);
           const errTitle = hasErr ? `上轮异常: ${d.last_error}` : (d.last_scan_at ? `上轮扫描: ${d.last_scan_at}` : "等待扫描");
@@ -3814,7 +3872,7 @@
           [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
           [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\])/g, "hl-teal"],
           [/(\[Git预热\]|\[Git自愈\]|\[Lean预热\]|\[Windows兼容\])/g, "hl-violet"],
-          [/(\[手动派发\]|ACCEPTED|权威核验通过|权威核验已通过)/g, "hl-emerald"],
+          [/(\[手动派发\]|\[手动入队\]|ACCEPTED|权威核验通过|权威核验已通过)/g, "hl-emerald"],
           [/(\[手动终止\]|REJECTED|TERMINATED|PERM_DENIED|ERROR)/g, "hl-rose"],
         ];
         for (const [re, cls] of rules) {
@@ -4627,6 +4685,44 @@
           } finally {
             app.resubmitBusyTid = "";
             renderResubmitQueue();
+          }
+        });
+
+        // Overflow queue manual add by task ID
+        $("queueManualAddForm").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          if (app.manualQueueAdding || app.shuttingDown) return;
+          const inputEl = $("inputManualTaskId");
+          const selEl = $("selectManualWorkbench");
+          const taskId = String(inputEl ? inputEl.value : "").trim();
+          const workbench = String(selEl ? selEl.value : "").trim();
+          if (!taskId) {
+            toast("请输入题目代号（例如 L-goldbach-...）", "warn", 2800);
+            if (inputEl) inputEl.focus();
+            return;
+          }
+          app.manualQueueAdding = true;
+          renderOverflowQueue();
+          try {
+            const payload = { task_id: taskId };
+            if (workbench) payload.workbench = workbench;
+            const res = await apiRequest("/api/queue/add_by_id", { method: "POST", body: payload });
+            if (res.ok && res.data && res.data.ok) {
+              if (inputEl) inputEl.value = "";
+              if (app.state && Array.isArray(res.data.overflow_queue)) {
+                app.state.overflow_queue = res.data.overflow_queue;
+                app.syncWallMs = Date.now();
+              }
+              toast(res.data.message || `已将 ${taskId} 加入排队`, "success", 3400);
+            } else {
+              const errMsg = (res.data && (res.data.error || res.data.message)) || "加入排队失败";
+              toast(errMsg, "warn", 4800);
+            }
+          } catch (err) {
+            toast(`加入排队异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            app.manualQueueAdding = false;
+            renderOverflowQueue();
           }
         });
 
