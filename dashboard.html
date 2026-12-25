@@ -1562,6 +1562,7 @@
       padding: 16px;
     }
     .modal-backdrop.open { display: flex; }
+    .modal-backdrop.confirm-modal-backdrop { z-index: 210; }
     .modal {
       width: min(420px, 94vw);
       background: var(--surface);
@@ -1634,7 +1635,7 @@
     .update-overlay {
       position: fixed;
       inset: 0;
-      z-index: 160;
+      z-index: 300;
       background: var(--backdrop);
       backdrop-filter: blur(6px);
       display: none;
@@ -1678,7 +1679,7 @@
       position: fixed;
       right: 20px;
       bottom: 20px;
-      z-index: 130;
+      z-index: 240;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -2274,7 +2275,7 @@
   </aside>
 
   <!-- Confirmation Modal -->
-  <div id="modalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true">
+  <div id="modalBackdrop" class="modal-backdrop confirm-modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal">
       <div id="modalTitle" class="modal-hd"></div>
       <div id="modalBody" class="modal-bd"></div>
@@ -4898,11 +4899,14 @@
           });
         });
 
-        // Escape key closes popovers, drawer or modal
+        // Escape key closes topmost modal first, otherwise popovers/update modal/drawer
         document.addEventListener("keydown", (e) => {
           if (e.key === "Escape") {
+            if ($("modalBackdrop").classList.contains("open")) {
+              closeConfirm();
+              return;
+            }
             closePopovers();
-            closeConfirm();
             closeUpdateModal();
             closeSettings();
           }
