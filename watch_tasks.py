@@ -51,7 +51,7 @@ LOG_DIR = SCRIPT_DIR / "watch_tasks_logs"
 RESUBMIT_WORKTREE_DIR = WORKTREES_DIR / "resubmit-runner"
 UPDATE_BACKUP_DIR = SCRIPT_DIR / ".update_backup"
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 DEFAULT_GITHUB_REPO = "SeraphinaXaihi/goldbach-watch-console"
 GITHUB_REPO = (os.environ.get("GOLDBACH_WATCH_GITHUB_REPO") or DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
 UPDATE_WHITELIST_FILES: tuple[str, ...] = (
@@ -71,7 +71,6 @@ MAX_LOG_BUFFER = 500
 MAX_HISTORY_ITEMS = 200
 DEFAULT_WAIT_TIMEOUT_SECONDS = 600  # status --wait 最多维持 10 分钟
 DEFAULT_LEAN_WARMUP_INTERVAL = 300  # 空闲时每 5 分钟轻触一次核心 Mathlib .olean 页缓存
-DEFAULT_OVERFLOW_QUEUE_TTL = 900    # 同批溢出候选内存接力队列有效期（15 分钟）
 DEFAULT_OVERFLOW_RECONCILE_INTERVAL = 35.0  # 后台独立状态巡检（在途槽位/排队/待补交）周期（秒）
 DEFAULT_RATE_PRUNE_INTERVAL = 12.0  # 60 分钟滑动窗口后台定时修剪与广播周期（秒）
 RATE_LIMIT_WINDOW_SECONDS = 3600    # 平台近 60 分钟 ACCEPTED 滑动窗口时长（秒）
@@ -3964,6 +3963,9 @@ def validate_config_patch(
     """校验局部配置更新，返回 (合并后的新配置, 立即生效字段列表, 下一题生效字段列表)。"""
     if not isinstance(partial, dict):
         raise ValueError("配置请求体必须为 JSON 对象")
+    # 静默忽略已移除的历史 TTL 字段，确保旧配置平滑兼容
+    deprecated_keys = {"overflow_ttl", "overflow_queue_ttl"}
+    partial = {k: v for k, v in partial.items() if k not in deprecated_keys}
     allowed_keys = set(default_engine_config().keys())
     if unknown := sorted(set(partial.keys()) - allowed_keys):
         raise ValueError(f"包含未知配置项: {', '.join(unknown)}")
@@ -4565,17 +4567,11 @@ class MonitorEngine:
         )
 
     def _pop_next_overflow(self) -> dict[str, Any] | None:
-        now_mono = time.monotonic()
-        changed = False
         res: dict[str, Any] | None = None
         with self._overflow_lock:
-            while self._overflow_queue:
-                entry = self._overflow_queue.pop(0)
-                changed = True
-                if (now_mono - float(entry.get("enqueued_mono") or 0.0)) <= DEFAULT_OVERFLOW_QUEUE_TTL:
-                    res = entry
-                    break
-        if changed:
+            if self._overflow_queue:
+                res = self._overflow_queue.pop(0)
+        if res is not None:
             self.events.publish("state", {"overflow_queue": self._get_overflow_snapshot()})
         return res
 
@@ -4733,14 +4729,11 @@ class MonitorEngine:
         remove_reasons: dict[tuple[str, str], str] = {}
         need_live_by_prob: dict[str, list[str]] = {}
 
-        # 第 1 层（纯内存 TTL）+ 第 2 层（优先复用本轮扫描快照，避免重复请求）
-        for prob, tid, enq_mono in snapshot:
+        # 第 1 层：优先复用本轮扫描快照，避免重复请求（不再按时间 TTL 淘汰活题）
+        for prob, tid, _enq_mono in snapshot:
             if not prob or not tid:
                 continue
             key = (prob, tid)
-            if (now_mono - enq_mono) > DEFAULT_OVERFLOW_QUEUE_TTL:
-                remove_reasons[key] = "已超过排队 TTL"
-                continue
 
             if scan_results and prob in scan_results:
                 all_ids, candidates, proved_ids = scan_results[prob]
@@ -5617,10 +5610,6 @@ class MonitorEngine:
                             enqueued_count = 0
                             skipped_by_cap = 0
                             with self._overflow_lock:
-                                self._overflow_queue = [
-                                    e for e in self._overflow_queue
-                                    if (now_mono - float(e.get("enqueued_mono") or 0.0)) <= DEFAULT_OVERFLOW_QUEUE_TTL
-                                ]
                                 existing_keys = {(str(e["problem"]), str(e["item"]["id"])) for e in self._overflow_queue}
                                 for c in overflow_items:
                                     key = (prob, str(c["id"]))
@@ -6167,13 +6156,10 @@ class MonitorEngine:
                 if not (str(e.get("problem")) == problem and str(e.get("item", {}).get("id")) == task_id)
             ]
             removed = len(self._overflow_queue) < before
-            ov_snap, expired_cnt = self._build_overflow_snapshot_locked()
+            ov_snap = self._build_overflow_snapshot_locked()
         q_len = len(ov_snap)
         if removed:
-            exp_note = f"；另清理 {expired_cnt} 题已过排队 TTL" if expired_cnt > 0 else ""
-            log(f"[控制台] 已从接力队列移除 [{problem}] {task_id}（剩余 {q_len} 题{exp_note}）。")
-            self.events.publish("state", {"overflow_queue": ov_snap})
-        elif expired_cnt > 0:
+            log(f"[控制台] 已从接力队列移除 [{problem}] {task_id}（剩余 {q_len} 题）。")
             self.events.publish("state", {"overflow_queue": ov_snap})
         return {
             "ok": removed,
@@ -6194,12 +6180,10 @@ class MonitorEngine:
                 entry = self._overflow_queue.pop(idx)
                 self._overflow_queue.insert(0, entry)
                 moved = True
-            ov_snap, expired_cnt = self._build_overflow_snapshot_locked()
+            ov_snap = self._build_overflow_snapshot_locked()
         q_len = len(ov_snap)
         if moved:
             log(f"[控制台] 已将 [{problem}] {task_id} 置顶至接力队列首位。")
-            self.events.publish("state", {"overflow_queue": ov_snap})
-        elif expired_cnt > 0:
             self.events.publish("state", {"overflow_queue": ov_snap})
         return {
             "ok": moved,
@@ -6663,10 +6647,6 @@ class MonitorEngine:
                         enq_at = now_str()
                         active_now = self.guard.active_task_keys()
                         with self._overflow_lock:
-                            self._overflow_queue = [
-                                e for e in self._overflow_queue
-                                if (now_mono - float(e.get("enqueued_mono") or 0.0)) <= DEFAULT_OVERFLOW_QUEUE_TTL
-                            ]
                             q_keys = {(str(e["problem"]), str(e["item"]["id"])) for e in self._overflow_queue}
                             for prob, item in overflow_candidates:
                                 key = (prob, str(item["id"]))
@@ -6842,17 +6822,12 @@ class MonitorEngine:
                 })
         return rows
 
-    def _build_overflow_snapshot_locked(self) -> tuple[list[dict[str, Any]], int]:
+    def _build_overflow_snapshot_locked(self) -> list[dict[str, Any]]:
         now_mono = time.monotonic()
         rows: list[dict[str, Any]] = []
-        alive: list[dict[str, Any]] = []
-        expired_cnt = 0
         for e in self._overflow_queue:
-            ttl_rem = DEFAULT_OVERFLOW_QUEUE_TTL - (now_mono - float(e.get("enqueued_mono") or 0.0))
-            if ttl_rem <= 0:
-                expired_cnt += 1
-                continue
-            alive.append(e)
+            enq_mono = float(e.get("enqueued_mono") or now_mono)
+            queued_sec = max(0.0, now_mono - enq_mono)
             item = e.get("item") or {}
             rows.append({
                 "problem": str(e.get("problem") or ""),
@@ -6862,15 +6837,13 @@ class MonitorEngine:
                 "fastpass_tag": str(item.get("fastpass_difficulty_tag") or ""),
                 "plain_zh": str(item.get("plain_zh") or "")[:120],
                 "enqueued_at": str(e.get("enqueued_at") or ""),
-                "ttl_remaining_seconds": round(ttl_rem, 1),
+                "queued_seconds": round(queued_sec, 1),
             })
-        self._overflow_queue = alive
-        return rows, expired_cnt
+        return rows
 
     def _get_overflow_snapshot(self) -> list[dict[str, Any]]:
         with self._overflow_lock:
-            rows, _ = self._build_overflow_snapshot_locked()
-        return rows
+            return self._build_overflow_snapshot_locked()
 
     def get_state_snapshot(self, *, log_limit: int = 200) -> dict[str, Any]:
         cfg = self.get_config()

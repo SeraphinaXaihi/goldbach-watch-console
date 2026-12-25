@@ -1721,7 +1721,7 @@
         </div>
         <div class="brand-title">
           <span>Goldbach Watch Console</span>
-          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.0</button>
+          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.1</button>
           <button id="btnUpdateBadge" class="update-pill tabular" type="button" style="display:none;" title="点击查看新版本详情并一键无感更新">
             <span class="dot dot-pulse"></span>
             <span id="updateBadgeText">发现新版本</span>
@@ -2260,7 +2260,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.0.0</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.0.1</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -2945,7 +2945,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.0").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.1").replace(/^v/i, "");
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
 
@@ -2967,7 +2967,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.0").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.1").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -3759,7 +3759,7 @@
                   </div>
                   <div class="queue-tid mono">${escHtml(it.task_id)}</div>
                 </div>
-                <span class="tag tag-amber tabular" data-tick-ttl="${it.ttl_remaining_seconds != null ? it.ttl_remaining_seconds : ""}">TTL ${fmtDuration(it.ttl_remaining_seconds)}</span>
+                <span class="tag tag-slate tabular" data-tick-queued="${it.queued_seconds != null ? it.queued_seconds : ""}" title="已排队等待时长（由后台实时状态巡检自动清理关闭或他人抢先题目）">已排 ${fmtDuration(it.queued_seconds)}</span>
               </div>
               ${it.plain_zh ? `<div class="queue-desc" title="${escHtml(it.plain_zh)}">${escHtml(it.plain_zh)}</div>` : ""}
               <div class="queue-foot">
@@ -4380,11 +4380,11 @@
             el.style.width = `${Math.max(0, Math.min(100, (rem / max) * 100)).toFixed(1)}%`;
           }
         });
-        document.querySelectorAll("[data-tick-ttl]").forEach((el) => {
-          const base = el.dataset.tickTtl;
+        document.querySelectorAll("[data-tick-queued]").forEach((el) => {
+          const base = el.dataset.tickQueued;
           if (base === "") return;
-          const rem = Math.max(0, Number(base) - delta);
-          el.textContent = `TTL ${fmtDuration(rem)}`;
+          const elapsed = Math.max(0, Number(base) + delta);
+          el.textContent = `已排 ${fmtDuration(elapsed)}`;
         });
         document.querySelectorAll("[data-tick-cd]").forEach((el) => {
           const base = el.dataset.tickCd;
