@@ -1750,7 +1750,7 @@
         </div>
         <div class="brand-title">
           <span>Goldbach Watch Console</span>
-          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.2</button>
+          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.3</button>
           <button id="btnUpdateBadge" class="update-pill tabular" type="button" style="display:none;" title="点击查看新版本详情并一键无感更新">
             <span class="dot dot-pulse"></span>
             <span id="updateBadgeText">发现新版本</span>
@@ -1799,7 +1799,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
           <span>立即扫描</span>
         </button>
-        <button id="btnScanBacklog" class="btn" type="button" title="检索所有开放且无人做的存量题（中文题面含 难度：简单 / 中等 / 困难），自动派发至空闲槽位攻关">
+        <button id="btnScanBacklog" class="btn" type="button" title="检索所有开放、无人做且前置依赖已证完的存量题（中文题面含 难度：简单 / 中等 / 困难，不限积分），自动派发至空闲槽位攻关">
           <svg id="backlogSpinIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <span id="btnScanBacklogText">扫存量题</span>
         </button>
@@ -1929,6 +1929,7 @@
             <span>并行攻关槽位实时监控</span>
           </div>
           <div class="card-meta">
+            <span id="bgVerifyPill" class="pill pill-amber tabular" style="display:none;" title="已让出槽位并在后台静默核验的题目"></span>
             <span id="slotsSummaryPill" class="pill pill-slate tabular">活跃 0 / 1</span>
             <div id="slotStepper" class="slot-stepper" role="group" aria-label="槽位数量快捷增减">
               <button id="btnSlotDec" class="slot-step-btn" type="button" aria-label="减少槽位" title="减少槽位（最低 1，自动切换单槽位）">
@@ -2296,7 +2297,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.0.2</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.0.3</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -2395,6 +2396,7 @@
         sseRetryTimer: null,
         shuttingDown: false,
         syncWallMs: Date.now(),
+        serverClockOffsetSec: 0,
         taskLogFile: "",
         taskLogOffset: 0,
         taskLogTimer: null,
@@ -2411,6 +2413,32 @@
       };
 
       const $ = (id) => document.getElementById(id);
+
+      function syncServerClock(serverNowSec) {
+        const srv = Number(serverNowSec);
+        if (!Number.isFinite(srv) || srv <= 1000000000) return;
+        const diff = srv - (Date.now() / 1000);
+        // 仅当差值在合理范围内采用校准，避免异常脏值
+        if (Math.abs(diff) <= 86400) {
+          app.serverClockOffsetSec = diff;
+        }
+      }
+
+      function nowServerSec() {
+        return (Date.now() / 1000) + (Number(app.serverClockOffsetSec) || 0);
+      }
+
+      function computeElapsedFromStartTs(startedTs, fallbackSec, nowSec) {
+        const st = Number(startedTs);
+        if (Number.isFinite(st) && st > 1000000000) {
+          const cur = Number.isFinite(nowSec) ? nowSec : nowServerSec();
+          return Math.max(0, Math.floor(cur - st));
+        }
+        if (fallbackSec != null && fallbackSec !== "" && Number.isFinite(Number(fallbackSec))) {
+          return Math.max(0, Math.floor(Number(fallbackSec)));
+        }
+        return null;
+      }
 
       function getActiveModelCatalog() {
         const m = app.state && app.state.models;
@@ -2981,7 +3009,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.2").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.3").replace(/^v/i, "");
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
 
@@ -3003,7 +3031,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.2").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.0.3").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -3441,6 +3469,25 @@
         }
       }
 
+      function renderBgVerifyPill() {
+        const pill = $("bgVerifyPill");
+        if (!pill) return;
+        const list = (app.state && Array.isArray(app.state.bg_verifications)) ? app.state.bg_verifications : [];
+        if (!list.length) {
+          pill.style.display = "none";
+          pill.innerHTML = "";
+          return;
+        }
+        const tipLines = list.map((x) => {
+          const sid = x.submission_id ? ` (sid ${String(x.submission_id).slice(0, 8)})` : "";
+          const pts = x.points != null ? ` · ${x.points}分` : "";
+          return `[${x.problem}] ${x.task_id}${pts}${sid}`;
+        });
+        pill.title = `后台静默核验中（不占用槽位）：\n${tipLines.join("\n")}`;
+        pill.innerHTML = `<span class="dot dot-pulse"></span><span>后台核验 ${list.length}</span>`;
+        pill.style.display = "inline-flex";
+      }
+
       function renderSlots() {
         const s = app.state;
         const slots = (s && s.slots) || [];
@@ -3449,6 +3496,7 @@
         const readyMap = (s && s.prewarm && s.prewarm.git && s.prewarm.git.ready_slots) || {};
         const activeCount = slots.filter((x) => x.status !== "idle").length;
         const modeText = cfg.parallel ? "并行 worktree" : "单槽位";
+        renderBgVerifyPill();
         const sp = $("slotsSummaryPill");
         sp.textContent = `活跃 ${activeCount} / ${slots.length || 1} · ${modeText}`;
         sp.className = `pill tabular ${activeCount > 0 ? "pill-indigo" : "pill-slate"}`;
@@ -3491,20 +3539,33 @@
             `;
           }
 
+          const nowSec = nowServerSec();
           const waitBlock = status === "status_waiting" ? (() => {
-            const rem = slot.wait_remaining_seconds;
+            const deadlineTs = (slot.wait_deadline_ts != null && Number.isFinite(Number(slot.wait_deadline_ts)))
+              ? Number(slot.wait_deadline_ts)
+              : null;
+            const rem = deadlineTs != null
+              ? Math.max(0, deadlineTs - nowSec)
+              : slot.wait_remaining_seconds;
             const pct = (waitMax > 0 && rem != null) ? Math.max(0, Math.min(100, (rem / waitMax) * 100)) : 100;
             const sidText = slot.submission_id ? `sid ${slot.submission_id.slice(0, 8)}` : "status --wait";
             return `
               <div class="wait-box">
                 <div class="wait-box-top tabular">
                   <span>${escHtml(sidText)} · 可被新题抢占</span>
-                  <span data-tick-wait-rem="${rem != null ? rem : ""}" data-wait-max="${waitMax}">${rem != null ? `超时释放 ${fmtDuration(rem)}` : "等待裁决中"}</span>
+                  <span data-wait-deadline-ts="${deadlineTs != null ? deadlineTs : ""}" data-tick-wait-rem="${rem != null ? rem : ""}" data-wait-max="${waitMax}">${rem != null ? `超时释放 ${fmtDuration(rem)}` : "等待裁决中"}</span>
                 </div>
-                ${waitMax > 0 && rem != null ? `<div class="progress-track"><div class="progress-fill warn" data-tick-wait-bar="${rem}" data-wait-max="${waitMax}" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
+                ${waitMax > 0 && rem != null ? `<div class="progress-track"><div class="progress-fill warn" data-wait-deadline-ts="${deadlineTs != null ? deadlineTs : ""}" data-tick-wait-bar="${rem}" data-wait-max="${waitMax}" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
               </div>
             `;
           })() : "";
+
+          const startedTs = (slot.started_ts != null && Number.isFinite(Number(slot.started_ts))) ? Number(slot.started_ts) : null;
+          const liveElapsed = computeElapsedFromStartTs(startedTs, slot.elapsed_seconds, nowSec);
+          const ptsCalibrated = slot.locked_points != null && slot.listed_points != null && Number(slot.locked_points) !== Number(slot.listed_points);
+          const ptsTitle = ptsCalibrated
+            ? `平台直传已校准锁定分值（原列表 ${slot.listed_points} 分 -> 锁定 ${slot.locked_points} 分）`
+            : (slot.locked_points != null ? `平台锁定分值 ${slot.locked_points} 分` : "列表预估分值");
 
           return `
             <div class="slot-card state-${escHtml(status)}">
@@ -3512,7 +3573,7 @@
                 <div class="slot-label">
                   <span>槽位 #${slot.slot}</span>
                   ${slot.problem ? `<span class="tag tag-slate">${escHtml(slot.problem)}</span>` : ""}
-                  ${slot.points != null ? `<span class="tag tag-indigo tabular">${slot.points} 分</span>` : ""}
+                  ${slot.points != null ? `<span class="tag ${ptsCalibrated ? "tag-amber" : "tag-indigo"} tabular" title="${escHtml(ptsTitle)}">${slot.points} 分</span>` : ""}
                 </div>
                 ${pillHtml}
               </div>
@@ -3525,7 +3586,7 @@
               ${waitBlock}
               <div class="slot-metrics tabular">
                 <span>开始 ${escHtml((slot.started_at || "").slice(11) || "--")}</span>
-                <span>已耗时 <strong data-tick-elapsed="${slot.elapsed_seconds != null ? slot.elapsed_seconds : ""}">${fmtDuration(slot.elapsed_seconds)}</strong></span>
+                <span>已耗时 <strong data-started-ts="${startedTs != null ? startedTs : ""}" data-tick-elapsed="${slot.elapsed_seconds != null ? slot.elapsed_seconds : ""}">${fmtDuration(liveElapsed)}</strong></span>
               </div>
               <div class="slot-actions">
                 <button class="btn btn-sm" type="button" data-open-log="${escHtml(slot.log_file || "")}" ${slot.log_file ? "" : "disabled"}>查看实时日志</button>
@@ -3806,7 +3867,7 @@
                   </div>
                   <div class="queue-tid mono">${escHtml(it.task_id)}</div>
                 </div>
-                <span class="tag tag-slate tabular" data-tick-queued="${it.queued_seconds != null ? it.queued_seconds : ""}" title="已排队等待时长（由后台实时状态巡检自动清理关闭或他人抢先题目）">已排 ${fmtDuration(it.queued_seconds)}</span>
+                <span class="tag tag-slate tabular" data-enqueued-ts="${it.enqueued_ts != null ? it.enqueued_ts : ""}" data-tick-queued="${it.queued_seconds != null ? it.queued_seconds : ""}" title="已排队等待时长（由后台实时状态巡检自动清理关闭或他人抢先题目）">已排 ${fmtDuration(computeElapsedFromStartTs(it.enqueued_ts, it.queued_seconds))}</span>
               </div>
               ${it.plain_zh ? `<div class="queue-desc" title="${escHtml(it.plain_zh)}">${escHtml(it.plain_zh)}</div>` : ""}
               <div class="queue-foot">
@@ -3870,8 +3931,8 @@
         const rules = [
           [/(\[预筛跳过\]|SKIPPED|CLOSED)/g, "hl-slate"],
           [/(\[接力补位\]|\[接力跳过\]|\[控制台\])/g, "hl-indigo"],
-          [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
-          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\])/g, "hl-teal"],
+          [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|\[分值校准\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
+          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\]|\[后台核验\])/g, "hl-teal"],
           [/(\[Git预热\]|\[Git自愈\]|\[Lean预热\]|\[Windows兼容\])/g, "hl-violet"],
           [/(\[手动派发\]|\[手动入队\]|ACCEPTED|权威核验通过|权威核验已通过)/g, "hl-emerald"],
           [/(\[手动终止\]|REJECTED|TERMINATED|PERM_DENIED|ERROR)/g, "hl-rose"],
@@ -4232,6 +4293,9 @@
       /* ---------- Full State Merge & Rendering ---------- */
       function applyStatePatch(patch) {
         if (!patch || typeof patch !== "object") return;
+        if (patch.server_now != null) syncServerClock(patch.server_now);
+        else if (patch.rate_limit && patch.rate_limit.server_ts != null) syncServerClock(patch.rate_limit.server_ts);
+        else if (Array.isArray(patch.slots) && patch.slots[0] && patch.slots[0].server_now != null) syncServerClock(patch.slots[0].server_now);
         const isFull = Array.isArray(patch.desks) && patch.config && patch.scan && Array.isArray(patch.slots);
         if (!app.state || isFull) {
           app.state = Object.assign({}, app.state || {}, patch);
@@ -4270,6 +4334,7 @@
         if (patch.rate_limit && typeof patch.rate_limit === "object") { app.state.rate_limit = patch.rate_limit; app.syncWallMs = Date.now(); }
         if (Array.isArray(patch.resubmit_queue)) { app.state.resubmit_queue = patch.resubmit_queue; app.syncWallMs = Date.now(); }
         if (Array.isArray(patch.slots)) { app.state.slots = patch.slots; app.syncWallMs = Date.now(); }
+        if (Array.isArray(patch.bg_verifications)) { app.state.bg_verifications = patch.bg_verifications; }
         if (Array.isArray(patch.desks)) app.state.desks = patch.desks;
 
         if ("status" in patch || "backlog_scanning" in patch || "config" in patch || "resolved_model" in patch || "models" in patch) {
@@ -4288,6 +4353,7 @@
         if ("prewarm" in patch && patch.prewarm && typeof patch.prewarm === "object") { renderPrewarm(); renderSlots(); }
         if ((patch.rate_limit && typeof patch.rate_limit === "object") || Array.isArray(patch.resubmit_queue)) renderResubmitQueue();
         if (Array.isArray(patch.overflow_queue) && !("config" in patch)) renderOverflowQueue();
+        if (Array.isArray(patch.bg_verifications)) renderBgVerifyPill();
         if (Array.isArray(patch.slots) && !("config" in patch) && !("prewarm" in patch)) {
           renderSlots();
           if (!Array.isArray(patch.overflow_queue)) renderOverflowQueue();
@@ -4334,6 +4400,8 @@
         es.addEventListener("slot", (ev) => {
           try {
             const d = JSON.parse(ev.data);
+            if (d && d.server_now != null) syncServerClock(d.server_now);
+            else if (d && Array.isArray(d.slots) && d.slots[0] && d.slots[0].server_now != null) syncServerClock(d.slots[0].server_now);
             if (app.state && Array.isArray(d.slots)) {
               app.state.slots = d.slots;
               app.syncWallMs = Date.now();
@@ -4414,63 +4482,111 @@
         };
       }
 
-      /* ---------- 1s Smooth Local Ticker (No Full Re-render) ---------- */
+      /* ---------- 1s Smooth Local Ticker (Absolute Timestamp Driven + Isolated Guards) ---------- */
       function tickTimers() {
         if (!app.state || app.shuttingDown) return;
         const delta = Math.max(0, (Date.now() - app.syncWallMs) / 1000);
-        renderNextScanTick();
+        const nowSec = nowServerSec();
 
-        document.querySelectorAll("[data-tick-elapsed]").forEach((el) => {
-          const base = el.dataset.tickElapsed;
-          if (base === "") return;
-          el.textContent = fmtDuration(Number(base) + delta);
-        });
-        document.querySelectorAll("[data-tick-wait-rem]").forEach((el) => {
-          const base = el.dataset.tickWaitRem;
-          if (base === "") return;
-          const rem = Math.max(0, Number(base) - delta);
-          el.textContent = `超时释放 ${fmtDuration(rem)}`;
-        });
-        document.querySelectorAll("[data-tick-wait-bar]").forEach((el) => {
-          const base = Number(el.dataset.tickWaitBar);
-          const max = Number(el.dataset.waitMax);
-          if (max > 0 && Number.isFinite(base)) {
-            const rem = Math.max(0, base - delta);
-            el.style.width = `${Math.max(0, Math.min(100, (rem / max) * 100)).toFixed(1)}%`;
+        try { renderNextScanTick(); } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-elapsed]").forEach((el) => {
+            const startedTs = el.dataset.startedTs;
+            if (startedTs && Number.isFinite(Number(startedTs)) && Number(startedTs) > 1000000000) {
+              el.textContent = fmtDuration(Math.max(0, Math.floor(nowSec - Number(startedTs))));
+              return;
+            }
+            const base = el.dataset.tickElapsed;
+            if (base === "") return;
+            el.textContent = fmtDuration(Number(base) + delta);
+          });
+        } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-wait-rem]").forEach((el) => {
+            const dlTs = el.dataset.waitDeadlineTs;
+            if (dlTs && Number.isFinite(Number(dlTs)) && Number(dlTs) > 1000000000) {
+              const rem = Math.max(0, Number(dlTs) - nowSec);
+              el.textContent = `超时释放 ${fmtDuration(rem)}`;
+              return;
+            }
+            const base = el.dataset.tickWaitRem;
+            if (base === "") return;
+            const rem = Math.max(0, Number(base) - delta);
+            el.textContent = `超时释放 ${fmtDuration(rem)}`;
+          });
+        } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-wait-bar]").forEach((el) => {
+            const max = Number(el.dataset.waitMax);
+            if (!(max > 0)) return;
+            const dlTs = el.dataset.waitDeadlineTs;
+            let rem = null;
+            if (dlTs && Number.isFinite(Number(dlTs)) && Number(dlTs) > 1000000000) {
+              rem = Math.max(0, Number(dlTs) - nowSec);
+            } else {
+              const base = Number(el.dataset.tickWaitBar);
+              if (Number.isFinite(base)) rem = Math.max(0, base - delta);
+            }
+            if (rem != null) {
+              el.style.width = `${Math.max(0, Math.min(100, (rem / max) * 100)).toFixed(1)}%`;
+            }
+          });
+        } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-queued]").forEach((el) => {
+            const enqTs = el.dataset.enqueuedTs;
+            if (enqTs && Number.isFinite(Number(enqTs)) && Number(enqTs) > 1000000000) {
+              el.textContent = `已排 ${fmtDuration(Math.max(0, Math.floor(nowSec - Number(enqTs))))}`;
+              return;
+            }
+            const base = el.dataset.tickQueued;
+            if (base === "") return;
+            const elapsed = Math.max(0, Number(base) + delta);
+            el.textContent = `已排 ${fmtDuration(elapsed)}`;
+          });
+        } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-cd]").forEach((el) => {
+            const base = el.dataset.tickCd;
+            if (base === "") return;
+            const rem = Math.max(0, Number(base) - delta);
+            el.textContent = rem > 0 ? `冷却 ${fmtDuration(rem)}` : "待重试";
+          });
+        } catch {}
+
+        try {
+          document.querySelectorAll("[data-tick-rl-next]").forEach((el) => {
+            const base = el.dataset.tickRlNext;
+            if (base === "") return;
+            const rem = Math.max(0, Number(base) - delta);
+            el.textContent = rem > 0 ? `${fmtShortCountdown(rem)}后可补交` : "即将可补交";
+          });
+        } catch {}
+
+        try {
+          if (app.state && app.state.rate_limit) {
+            const nowMs = Date.now();
+            const rlItems = Array.isArray(app.state.resubmit_queue) ? app.state.resubmit_queue : [];
+            const eff = computeEffectiveRateLimit(app.state.rate_limit, nowSec);
+            const nextKey = `${eff.count}/${eff.limit}/${eff.atLimit ? 1 : 0}/${rlItems.length}`;
+            if (nextKey !== app._lastRlRenderKey || (nowMs - (app._lastRlTickMs || 0)) >= 5000) {
+              renderResubmitQueue();
+            }
           }
-        });
-        document.querySelectorAll("[data-tick-queued]").forEach((el) => {
-          const base = el.dataset.tickQueued;
-          if (base === "") return;
-          const elapsed = Math.max(0, Number(base) + delta);
-          el.textContent = `已排 ${fmtDuration(elapsed)}`;
-        });
-        document.querySelectorAll("[data-tick-cd]").forEach((el) => {
-          const base = el.dataset.tickCd;
-          if (base === "") return;
-          const rem = Math.max(0, Number(base) - delta);
-          el.textContent = rem > 0 ? `冷却 ${fmtDuration(rem)}` : "待重试";
-        });
-        document.querySelectorAll("[data-tick-rl-next]").forEach((el) => {
-          const base = el.dataset.tickRlNext;
-          if (base === "") return;
-          const rem = Math.max(0, Number(base) - delta);
-          el.textContent = rem > 0 ? `${fmtShortCountdown(rem)}后可补交` : "即将可补交";
-        });
-        if (app.state && app.state.rate_limit) {
-          const nowMs = Date.now();
-          const rlItems = Array.isArray(app.state.resubmit_queue) ? app.state.resubmit_queue : [];
-          const eff = computeEffectiveRateLimit(app.state.rate_limit, nowMs / 1000);
-          const nextKey = `${eff.count}/${eff.limit}/${eff.atLimit ? 1 : 0}/${rlItems.length}`;
-          if (nextKey !== app._lastRlRenderKey || (nowMs - (app._lastRlTickMs || 0)) >= 5000) {
-            renderResubmitQueue();
+        } catch {}
+
+        try {
+          const gitSub = $("gitPrewarmSub");
+          if (gitSub && gitSub.dataset.baseAge !== "" && app.state.prewarm && app.state.prewarm.git && !app.state.prewarm.git.running) {
+            const age = Number(gitSub.dataset.baseAge) + delta;
+            gitSub.textContent = `同步: ${fmtDuration(age)}前${gitSub.dataset.suffix || ""}`;
           }
-        }
-        const gitSub = $("gitPrewarmSub");
-        if (gitSub && gitSub.dataset.baseAge !== "" && app.state.prewarm && app.state.prewarm.git && !app.state.prewarm.git.running) {
-          const age = Number(gitSub.dataset.baseAge) + delta;
-          gitSub.textContent = `同步: ${fmtDuration(age)}前${gitSub.dataset.suffix || ""}`;
-        }
+        } catch {}
       }
 
       /* ---------- Event Wiring ---------- */
@@ -4897,6 +5013,14 @@
             danger: false,
             onConfirm: triggerHotUpdate,
           });
+        });
+
+        // Refresh timers immediately when tab/window returns to foreground
+        document.addEventListener("visibilitychange", () => {
+          if (document.visibilityState === "visible") tickTimers();
+        });
+        window.addEventListener("focus", () => {
+          tickTimers();
         });
 
         // Escape key closes topmost modal first, otherwise popovers/update modal/drawer
