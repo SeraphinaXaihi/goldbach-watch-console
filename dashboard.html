@@ -3,7 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Goldbach Watch Console · v2.0</title>
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" id="metaThemeColor" content="#ffffff" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <title>Goldbach Watch Console</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
   <style>
@@ -1632,6 +1635,327 @@
       color: var(--text-muted);
       line-height: 1.5;
     }
+    /* GitHub Account Pill & Modal */
+    .gh-account-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 11px 0 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      max-width: 190px;
+      white-space: nowrap;
+    }
+    .gh-account-btn:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-xs);
+    }
+    .gh-account-btn.unbound {
+      padding: 0 12px;
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .gh-account-btn.unbound:hover {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .gh-avatar-wrap {
+      position: relative;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      flex: 0 0 20px;
+      overflow: hidden;
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      font-size: 10.5px;
+      font-weight: 700;
+      border: 1px solid var(--border);
+    }
+    .gh-avatar-wrap.lg {
+      width: 52px;
+      height: 52px;
+      flex: 0 0 52px;
+      font-size: 20px;
+      border-width: 2px;
+    }
+    .gh-avatar-wrap.sm {
+      width: 28px;
+      height: 28px;
+      flex: 0 0 28px;
+      font-size: 12px;
+    }
+    .gh-avatar-wrap img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      display: block;
+    }
+    .gh-login-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 120px;
+    }
+    .gh-sync-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: 0 0 7px;
+      background: var(--emerald);
+    }
+    .gh-sync-dot.warn { background: var(--amber); }
+    .user-tier-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--amber-border, var(--border));
+      background: var(--amber-soft);
+      color: var(--amber);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.16s ease, border-color 0.16s ease;
+    }
+    .user-tier-pill:hover {
+      border-color: var(--amber);
+      filter: brightness(0.98);
+    }
+    /* Scoring Tier Modal */
+    .tier-modal { width: min(560px, 95vw); }
+    .tier-hero-card {
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .tier-hero-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .tier-hero-pts {
+      font-size: 24px;
+      font-weight: 700;
+      color: var(--text-primary);
+      line-height: 1.2;
+    }
+    .tier-hero-pts small {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-left: 3px;
+    }
+    .tier-hero-rules {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 12px;
+    }
+    .tier-progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+    .tier-progress-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .tier-progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #f59e0b, #6366f1);
+      transition: width 0.28s ease;
+    }
+    .tier-table-wrap {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      overflow-x: auto;
+      background: var(--surface);
+    }
+    .tier-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .tier-table th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .tier-table td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-primary);
+      white-space: nowrap;
+    }
+    .tier-table tr:last-child td { border-bottom: none; }
+    .tier-table tr.is-current td {
+      background: var(--amber-soft);
+      font-weight: 600;
+    }
+    .tier-cur-badge {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--amber);
+      color: #ffffff;
+      vertical-align: middle;
+    }
+    .gh-modal { width: min(510px, 94vw); }
+    .gh-profile-card {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      margin-bottom: 12px;
+    }
+    .gh-profile-info { min-width: 0; flex: 1; }
+    .gh-profile-name {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .gh-profile-handle {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .gh-profile-meta {
+      margin-top: 7px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+    }
+    .gh-section-label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+      margin: 12px 0 6px;
+    }
+    .gh-accounts-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 170px;
+      overflow-y: auto;
+    }
+    .gh-account-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .gh-account-row.active {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+    }
+    .gh-account-row-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .gh-device-box {
+      margin-top: 12px;
+      padding: 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+    }
+    .gh-device-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .gh-device-code {
+      font-family: var(--font-mono);
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-align: center;
+      padding: 10px 14px;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px dashed var(--accent);
+      color: var(--accent);
+      user-select: all;
+      margin: 8px 0 10px;
+    }
+    .gh-device-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .gh-device-msg {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+      margin-top: 8px;
+      text-align: center;
+    }
     .update-overlay {
       position: fixed;
       inset: 0;
@@ -1807,7 +2131,14 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span>设置</span>
         </button>
-        <button id="btnTheme" class="btn btn-icon" type="button" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题"></button>
+        <button id="userTierPill" class="user-tier-pill tabular" type="button" title="全研究台个人总分与当前档位">
+          <span id="userTierText">--</span>
+        </button>
+        <button id="btnGithubAccount" class="gh-account-btn unbound" type="button" title="查看、切换或绑定 GitHub 账号并同步至做题程序">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span>绑定 GitHub</span>
+        </button>
+        <button id="btnTheme" class="btn btn-icon" type="button" title="切换主题模式（浅色 / 深色 / 自动日夜）" aria-label="切换主题模式（浅色、深色、按时间自动）"></button>
         <button id="btnShutdown" class="btn btn-rose-ghost" type="button" title="安全停止所有攻关进程并退出本地服务">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
           <span>彻底退出</span>
@@ -2179,8 +2510,9 @@
             </select>
           </div>
           <div class="field">
-            <label for="cfgInterval">轮询间隔 interval (秒，≥ 60)</label>
-            <input id="cfgInterval" class="input tabular" type="number" min="60" max="86400" step="1" required />
+            <label for="cfgInterval">轮询间隔 interval (秒，≥ 10)</label>
+            <input id="cfgInterval" class="input tabular" type="number" min="10" max="86400" step="1" placeholder="10~3600 秒，抢新题推荐 15~20 秒" required />
+            <div class="field-hint">10~3600 秒，抢新题推荐 15~20 秒（本轮扫描结束后再倒计时）</div>
           </div>
         </div>
         <div class="form-grid-2">
@@ -2220,8 +2552,20 @@
         <div class="form-section-title">预筛与通知开关</div>
         <div class="toggle-row">
           <div class="toggle-row-text">
+            <span class="toggle-row-label">允许放行实际 0 分结算题</span>
+            <span class="toggle-row-sub">关闭时将 0-token 自动跳过折算后实得 0 分的题；开启后允许接取并提交 0 分题</span>
+          </div>
+          <label class="switch"><input id="cfgAllowZeroExpectedPoints" type="checkbox" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="field" style="margin-bottom:10px;">
+          <label for="cfgMinExpectedPoints">最低预期实得分 (0 表示不设额外高门槛)</label>
+          <input id="cfgMinExpectedPoints" class="input tabular" type="number" min="0" max="100000" step="1" required />
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">设为 &gt;0（如 50 或 200）时仅接取预期实得分 ≥ 该值的题；若上方开启放行 0 分题，则 0 分题仍按开关放行</div>
+        </div>
+        <div class="toggle-row">
+          <div class="toggle-row-text">
             <span class="toggle-row-label">允许排队题 (allow_pending)</span>
-            <span class="toggle-row-sub">关闭即为双层排队熔断（pending_verifications &gt; 0 立即跳过）</span>
+            <span class="toggle-row-sub">关闭即为 0-token 前置 + report 双层排队熔断（pending_verifications &gt; 0 立即跳过）</span>
           </div>
           <label class="switch"><input id="cfgAllowPending" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
@@ -2297,7 +2641,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.0.3</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.1.0</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -2312,6 +2656,72 @@
         <div style="display:flex;gap:8px;">
           <button id="btnUpdateCancel" class="btn" type="button">关闭</button>
           <button id="btnApplyHotUpdate" class="btn btn-primary" type="button" disabled>一键更新并重启</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scoring Tier & Progression Modal -->
+  <div id="tierModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tierModalTitle">
+    <div class="modal tier-modal">
+      <div class="modal-hd" style="justify-content:space-between;">
+        <span id="tierModalTitle" style="display:inline-flex;align-items:center;gap:8px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+          <span>分段计分与档位进度</span>
+        </span>
+        <button id="btnCloseTierModal" class="btn btn-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-bd">
+        <div id="tierHeroContainer"></div>
+        <div class="gh-section-label" style="margin-top:0;">全档位规则对照表</div>
+        <div id="tierTableContainer" class="tier-table-wrap"></div>
+        <div id="tierFootNote" class="update-safe-tip"></div>
+      </div>
+      <div class="modal-ft" style="justify-content:space-between;">
+        <button id="btnTierRefresh" class="btn btn-sm" type="button">刷新积分</button>
+        <button id="btnTierClose" class="btn btn-sm" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- GitHub Account Management Modal -->
+  <div id="githubModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="githubModalTitle">
+    <div class="modal gh-modal">
+      <div class="modal-hd" style="justify-content:space-between;">
+        <span id="githubModalTitle" style="display:inline-flex;align-items:center;gap:8px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+          <span>GitHub 账号与做题程序同步</span>
+        </span>
+        <button id="btnCloseGithubModal" class="btn btn-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-bd">
+        <div id="ghProfileContainer"></div>
+        <div id="ghAccountsSection" style="display:none;">
+          <div class="gh-section-label">已保存的本地账号（点击一键秒切）</div>
+          <div id="ghAccountsList" class="gh-accounts-list"></div>
+        </div>
+        <div id="ghDeviceFlowBox" class="gh-device-box" style="display:none;">
+          <div class="gh-device-title">
+            <span id="ghDeviceTitle">GitHub 网页设备授权</span>
+            <span id="ghDevicePhasePill" class="pill pill-indigo">等待授权</span>
+          </div>
+          <div id="ghDeviceCode" class="gh-device-code tabular">---- ----</div>
+          <div class="gh-device-actions">
+            <button id="btnGhCopyAndOpen" class="btn btn-primary btn-sm" type="button">复制验证码并打开 GitHub 授权 ↗</button>
+            <button id="btnGhCancelLogin" class="btn btn-sm" type="button">取消授权</button>
+          </div>
+          <div id="ghDeviceMsg" class="gh-device-msg"></div>
+        </div>
+        <div class="update-safe-tip">全链路同步说明：绑定或切换账号后将自动同步 <code>gh auth setup-git</code>、做题程序 90 天通行证（<code>auth-v1.json</code>）与仓库本地 Git 提交署名；攻关/核验中槽位活跃时自动禁止切号以防串号，且绝不透传任何 Token。</div>
+      </div>
+      <div class="modal-ft" style="justify-content:space-between;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btnGhRefresh" class="btn btn-sm" type="button">刷新状态</button>
+          <button id="btnGhSyncWorker" class="btn btn-sm" type="button" style="display:none;">同步做题平台授权</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btnGhBindNew" class="btn btn-primary btn-sm" type="button">绑定新账号</button>
+          <button id="btnGhLogout" class="btn btn-rose-ghost btn-sm" type="button" style="display:none;">退出登录</button>
         </div>
       </div>
     </div>
@@ -2647,23 +3057,118 @@
         return { ok: resp.ok, status: resp.status, data };
       }
 
-      /* ---------- Theme System ---------- */
-      function renderThemeIcon(theme) {
+      /* ---------- Theme System (light -> dark -> auto) ---------- */
+      let autoThemeTimerId = null;
+
+      function normalizeThemeMode(raw) {
+        const val = String(raw || "").trim().toLowerCase();
+        if (val === "dark" || val === "auto" || val === "light") return val;
+        return "light";
+      }
+
+      function resolveAutoTheme(date = new Date()) {
+        const hour = date.getHours();
+        return (hour >= 7 && hour < 19) ? "light" : "dark";
+      }
+
+      function resolveEffectiveTheme(mode, date = new Date()) {
+        const normMode = normalizeThemeMode(mode);
+        if (normMode === "auto") return resolveAutoTheme(date);
+        return normMode;
+      }
+
+      function nextThemeMode(mode) {
+        const normMode = normalizeThemeMode(mode);
+        if (normMode === "light") return "dark";
+        if (normMode === "dark") return "auto";
+        return "light";
+      }
+
+      function renderThemeIcon(mode, effectiveTheme) {
         const btn = $("btnTheme");
-        if (theme === "dark") {
-          btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>`;
-          btn.title = "切换为浅色主题";
-        } else {
+        if (!btn) return;
+        const normMode = normalizeThemeMode(mode);
+        if (normMode === "light") {
+          btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.5"></circle><line x1="12" y1="1.5" x2="12" y2="3.8"></line><line x1="12" y1="20.2" x2="12" y2="22.5"></line><line x1="4.57" y1="4.57" x2="6.2" y2="6.2"></line><line x1="17.8" y1="17.8" x2="19.43" y2="19.43"></line><line x1="1.5" y1="12" x2="3.8" y2="12"></line><line x1="20.2" y1="12" x2="22.5" y2="12"></line><line x1="4.57" y1="19.43" x2="6.2" y2="17.8"></line><line x1="17.8" y1="6.2" x2="19.43" y2="4.57"></line></svg>`;
+          btn.title = "当前：浅色模式（点击切深色）";
+          btn.setAttribute("aria-label", btn.title);
+        } else if (normMode === "dark") {
           btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
-          btn.title = "切换为夜间护眼主题";
+          btn.title = "当前：深色模式（点击切自动日夜）";
+          btn.setAttribute("aria-label", btn.title);
+        } else {
+          // 自动日夜图标：左侧昼夜对比圆 + 右下角清晰微标 A，与太阳/月亮一眼区分
+          btn.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 2 17.77"></path><path d="M12 3a9 9 0 0 1 8.77 7"></path><path d="M12 3v18" stroke-width="1.6"></path><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" fill-opacity="0.22" stroke="none"></path><path d="M15.2 21.5l2.5-6.6 2.5 6.6" stroke-width="1.9"></path><line x1="16.1" y1="19.3" x2="19.3" y2="19.3" stroke-width="1.8"></line></svg>`;
+          const periodLabel = effectiveTheme === "dark" ? "当前夜间" : "当前日间";
+          btn.title = `自动日夜（${periodLabel}｜07:00 切浅色 / 19:00 切深色，点击切浅色）`;
+          btn.setAttribute("aria-label", btn.title);
         }
       }
 
-      function applyTheme(theme) {
-        const val = theme === "dark" ? "dark" : "light";
-        document.documentElement.setAttribute("data-theme", val);
-        try { localStorage.setItem(THEME_KEY, val); } catch {}
-        renderThemeIcon(val);
+      function syncNativeTheme(mode, effectiveTheme, captionColor, source = "user") {
+        try {
+          document.querySelectorAll('meta[name="theme-color"]').forEach((el) => el.remove());
+          const metaTheme = document.createElement("meta");
+          metaTheme.name = "theme-color";
+          metaTheme.id = "metaThemeColor";
+          metaTheme.content = captionColor;
+          document.head.appendChild(metaTheme);
+        } catch {}
+        try {
+          document.documentElement.style.colorScheme = effectiveTheme;
+        } catch {}
+        try {
+          fetch("/api/ui/theme", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode,
+              theme: effectiveTheme,
+              caption_color: captionColor,
+              source,
+            }),
+            keepalive: true,
+          }).catch(() => {});
+        } catch {}
+      }
+
+      function stopAutoThemeTimer() {
+        if (autoThemeTimerId !== null) {
+          clearInterval(autoThemeTimerId);
+          autoThemeTimerId = null;
+        }
+      }
+
+      function ensureAutoThemeTimer() {
+        if (autoThemeTimerId !== null) return;
+        autoThemeTimerId = setInterval(() => {
+          const curMode = normalizeThemeMode(document.documentElement.getAttribute("data-theme-mode"));
+          if (curMode !== "auto") {
+            stopAutoThemeTimer();
+            return;
+          }
+          const nextEffective = resolveAutoTheme(new Date());
+          const curEffective = document.documentElement.getAttribute("data-theme") || "light";
+          if (nextEffective !== curEffective) {
+            applyTheme("auto", { source: "auto_timer" });
+          }
+        }, 60 * 1000);
+      }
+
+      function applyTheme(mode, { source = "user" } = {}) {
+        const normMode = normalizeThemeMode(mode);
+        const effectiveTheme = resolveEffectiveTheme(normMode, new Date());
+        const captionColor = effectiveTheme === "dark" ? "#0f1219" : "#ffffff";
+        document.documentElement.setAttribute("data-theme", effectiveTheme);
+        document.documentElement.setAttribute("data-theme-mode", normMode);
+        try { localStorage.setItem(THEME_KEY, normMode); } catch {}
+        renderThemeIcon(normMode, effectiveTheme);
+        syncNativeTheme(normMode, effectiveTheme, captionColor, source);
+        if (normMode === "auto") {
+          ensureAutoThemeTimer();
+        } else {
+          stopAutoThemeTimer();
+        }
       }
 
       /* ---------- Modal ---------- */
@@ -3003,13 +3508,511 @@
         const sc = s.scan || {};
         $("scanFooterMeta").textContent = `累计扫描 ${sc.scan_count || 0} 轮${sc.last_scan_at ? ` · 上轮 ${sc.last_scan_at} (${sc.last_elapsed_seconds ?? "--"}s)` : ""}`;
         renderUpdateBadge();
+        renderGithubBadge();
         renderNextScanTick();
+      }
+
+      /* ---------- GitHub Account Badge & Modal ---------- */
+      function buildAvatarHtml(login, avatarUrl, sizeClass) {
+        const cleanLogin = String(login || "").trim();
+        const initial = (cleanLogin ? cleanLogin[0] : "G").toUpperCase();
+        const cls = sizeClass ? `gh-avatar-wrap ${sizeClass}` : "gh-avatar-wrap";
+        const px = sizeClass === "lg" ? 52 : (sizeClass === "sm" ? 28 : 20);
+        if (!cleanLogin) {
+          return `<span class="${cls}" aria-hidden="true">${escHtml(initial)}</span>`;
+        }
+        // 优先走本地同源缓存代理（支持系统代理、零 Token 透传），加载失败自动切换首字母渐变圆标
+        const proxySrc = `/api/github/avatar?login=${encodeURIComponent(cleanLogin)}`;
+        const fallbackSrc = String(avatarUrl || "").trim();
+        const onErr = fallbackSrc && fallbackSrc.startsWith("https://")
+          ? `if(!this.dataset.fb){this.dataset.fb='1';this.src='${escHtml(fallbackSrc)}';return;}this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';`
+          : `this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';`;
+        return `<span class="${cls}" aria-hidden="true"><img src="${escHtml(proxySrc)}" alt="${escHtml(cleanLogin)}" width="${px}" height="${px}" referrerpolicy="no-referrer" style="width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;" onerror="${onErr}"><span style="display:none;">${escHtml(initial)}</span></span>`;
+      }
+
+      function formatTierTooltip(tp) {
+        if (!tp || !tp.available) return "";
+        const parts = [];
+        if (tp.user_points != null) parts.push(`全研究台总分 ${tp.user_points} 分`);
+        if (tp.user_tier) parts.push(tp.user_tier);
+        if (tp.full_credit_threshold != null && tp.full_credit_threshold > 0) {
+          parts.push(`全额门槛 ≥${tp.full_credit_threshold} 分`);
+        }
+        if (tp.low_score_multiplier != null && tp.low_score_multiplier < 1) {
+          parts.push(`低分折算 ×${Number(tp.low_score_multiplier).toString()}`);
+        }
+        return parts.join("｜");
+      }
+
+      function renderGithubBadge() {
+        const btn = $("btnGithubAccount");
+        const tierPill = $("userTierPill");
+        const tierText = $("userTierText");
+        if (!btn) return;
+        const gh = (app.state && app.state.github && typeof app.state.github === "object") ? app.state.github : {};
+        const tp = (gh.tier_profile && typeof gh.tier_profile === "object") ? gh.tier_profile : {};
+        if (tierPill && tierText) {
+          if (gh.logged_in && tp.available && (tp.user_points != null || tp.user_tier)) {
+            const labelParts = [];
+            if (tp.user_points != null) labelParts.push(`${tp.user_points} 分`);
+            if (tp.user_tier) labelParts.push(tp.user_tier);
+            tierText.textContent = labelParts.join(" · ");
+            tierPill.title = formatTierTooltip(tp) || "全研究台个人总分与档位";
+            tierPill.style.display = "inline-flex";
+          } else {
+            tierPill.style.display = "none";
+          }
+        }
+        if (gh.logged_in && gh.login) {
+          btn.classList.remove("unbound");
+          const synced = Boolean(gh.cli_synced);
+          btn.title = `当前 GitHub 账号：@${gh.login}（${synced ? "做题程序已同步" : "点击完成做题平台通行证授权"}）`;
+          btn.innerHTML =
+            buildAvatarHtml(gh.login, gh.avatar_url, "") +
+            `<span class="gh-login-label">@${escHtml(gh.login)}</span>` +
+            `<span class="gh-sync-dot${synced ? "" : " warn"}" title="${synced ? "做题程序已同步" : "待同步做题平台通行证"}"></span>`;
+        } else {
+          btn.classList.add("unbound");
+          btn.title = gh.error || "点击通过网页验证码零命令行绑定 GitHub 账号";
+          btn.innerHTML =
+            `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>` +
+            `<span>绑定 GitHub</span>`;
+        }
+        if ($("githubModalBackdrop") && $("githubModalBackdrop").classList.contains("open")) {
+          renderGithubModal();
+        }
+        if ($("tierModalBackdrop") && $("tierModalBackdrop").classList.contains("open")) {
+          renderTierModal();
+        }
+      }
+
+      function formatTierRange(t) {
+        const minP = Number(t.min_points || 0);
+        if (t.max_points == null) return `≥ ${minP} 分`;
+        return `${minP} ~ ${Number(t.max_points)} 分`;
+      }
+
+      function formatTierDiscountCell(t) {
+        const fullTh = Number(t.full_credit_threshold || 0);
+        const zeroBelow = Number(t.zero_below_task_points || 0);
+        const mult = t.multiplier != null ? Number(t.multiplier) : null;
+        if (fullTh <= 0 || mult === 1) return "全额 ×1.0";
+        const parts = [];
+        if (mult != null) {
+          parts.push(mult === 0 ? "归零 ×0" : `×${mult.toString()}`);
+        } else {
+          parts.push("以平台实时规则为准");
+        }
+        if (zeroBelow > 0 && zeroBelow < fullTh) {
+          parts.push(`<${zeroBelow} 分归零`);
+        } else if (zeroBelow > 0 && zeroBelow >= fullTh && mult !== 0) {
+          parts.push(`<${zeroBelow} 分归零`);
+        }
+        return parts.join(" · ");
+      }
+
+      function renderTierModal() {
+        const gh = (app.state && app.state.github && typeof app.state.github === "object") ? app.state.github : {};
+        const tp = (gh.tier_profile && typeof gh.tier_profile === "object") ? gh.tier_profile : {};
+        const heroEl = $("tierHeroContainer");
+        const tableEl = $("tierTableContainer");
+        const footEl = $("tierFootNote");
+        const refBtn = $("btnTierRefresh");
+        if (refBtn) {
+          refBtn.disabled = Boolean(app.ghActionBusy);
+          refBtn.textContent = app.ghActionBusy ? "刷新中..." : "刷新积分";
+        }
+
+        const tiers = Array.isArray(tp.tiers) ? tp.tiers : [];
+        const userPts = tp.user_points != null ? Number(tp.user_points) : null;
+        const nextT = (tp.next_tier && typeof tp.next_tier === "object") ? tp.next_tier : null;
+        const pct = Math.max(0, Math.min(100, Number(tp.progress_pct || 0)));
+
+        if (heroEl) {
+          if (gh.logged_in && tp.available) {
+            const fullDesc = tp.full_credit_threshold != null && tp.full_credit_threshold > 0
+              ? `全额门槛 ≥ ${tp.full_credit_threshold} 分`
+              : "全额计分（无门槛限制）";
+            const multDesc = tp.low_score_multiplier != null
+              ? (Number(tp.low_score_multiplier) === 0
+                ? "低于门槛归零（×0）"
+                : (Number(tp.low_score_multiplier) < 1 ? `低于门槛折算 ×${Number(tp.low_score_multiplier).toString()}` : "折算倍率 ×1.0"))
+              : "折算以平台实时规则为准";
+            const zeroDesc = tp.zero_below_threshold != null && tp.zero_below_threshold > 0
+              ? ` · 低于 ${tp.zero_below_threshold} 分归零`
+              : "";
+            const progLeft = nextT
+              ? `${userPts != null ? userPts : "--"} / ${nextT.min_points} 分 · 再得 ${nextT.points_needed} 分进入下一档 ${escHtml(nextT.label || nextT.code)}`
+              : "已达当前最高档位";
+            const progRight = nextT ? `${pct.toFixed(1)}%` : "MAX";
+            heroEl.innerHTML =
+              `<div class="tier-hero-card">` +
+                `<div class="tier-hero-top">` +
+                  `<div class="tier-hero-pts tabular">${userPts != null ? escHtml(String(userPts)) : "--"}<small>分（全研究台总分）</small></div>` +
+                  `<span class="pill pill-amber">${escHtml(tp.user_tier || "当前档位")}</span>` +
+                `</div>` +
+                `<div class="tier-hero-rules tabular">` +
+                  `<span>当前生效：<strong>${escHtml(fullDesc)}</strong></span>` +
+                  `<span>·</span>` +
+                  `<span>${escHtml(multDesc + zeroDesc)}</span>` +
+                `</div>` +
+                `<div class="tier-progress-meta tabular">` +
+                  `<span>${progLeft}</span>` +
+                  `<strong>${escHtml(progRight)}</strong>` +
+                `</div>` +
+                `<div class="tier-progress-track"><div class="tier-progress-fill" style="width:${pct.toFixed(1)}%;"></div></div>` +
+              `</div>`;
+          } else {
+            heroEl.innerHTML =
+              `<div class="tier-hero-card">` +
+                `<div style="font-size:13px;color:var(--text-secondary);">暂未获取到全研究台总分与档位，请先绑定 GitHub 账号或点击左下角「刷新积分」。</div>` +
+              `</div>`;
+          }
+        }
+
+        if (tableEl) {
+          if (tiers.length) {
+            const rowsHtml = tiers.map((t) => {
+              const fullText = Number(t.full_credit_threshold || 0) > 0 ? `≥ ${Number(t.full_credit_threshold)} 分` : "全部全额";
+              return (
+                `<tr class="${t.is_current ? "is-current" : ""}">` +
+                  `<td>${escHtml(t.label || t.code)}${t.is_current ? `<span class="tier-cur-badge">当前</span>` : ""}</td>` +
+                  `<td class="tabular">${escHtml(formatTierRange(t))}</td>` +
+                  `<td class="tabular">${escHtml(fullText)}</td>` +
+                  `<td class="tabular">${escHtml(formatTierDiscountCell(t))}</td>` +
+                `</tr>`
+              );
+            }).join("");
+            tableEl.innerHTML =
+              `<table class="tier-table">` +
+                `<thead><tr><th>档位</th><th>个人总分要求</th><th>全额得分门槛</th><th>低于门槛折算</th></tr></thead>` +
+                `<tbody>${rowsHtml}</tbody>` +
+              `</table>`;
+          } else {
+            tableEl.innerHTML = `<div style="padding:12px;font-size:12.5px;color:var(--text-muted);text-align:center;">暂无档位表数据（以平台实时规则为准）</div>`;
+          }
+        }
+
+        if (footEl) {
+          const srcLabel = tp.tiers_source === "live_api" ? "平台实时接口 /api/v1/scoring-tiers" : "平台官方规则表（离线兜底）";
+          const exemptNotes = [];
+          if (tp.exempt_cut === true) exemptNotes.push("拆题（cut）豁免折算");
+          if (tp.exempt_refute === true) exemptNotes.push("证伪（refute）豁免折算");
+          else if (tp.exempt_refute === false) exemptNotes.push("证伪（refute）同享分段规则");
+          const updStr = tp.updated_at ? ` · 更新于 ${tp.updated_at}` : "";
+          footEl.textContent = `规则来源：${srcLabel}${exemptNotes.length ? `（${exemptNotes.join("，")}）` : ""}${updStr}；任何任务 ACCEPTED 结算后自动刷新。`;
+        }
+      }
+
+      function openTierModal() {
+        closePopovers();
+        closeGithubModal();
+        renderTierModal();
+        $("tierModalBackdrop").classList.add("open");
+        const gh = app.state && app.state.github;
+        const tp = gh && gh.tier_profile;
+        if (!tp || !tp.available || !Array.isArray(tp.tiers) || !tp.tiers.length) {
+          refreshGithubStatus(false);
+        }
+      }
+
+      function closeTierModal() {
+        if ($("tierModalBackdrop")) $("tierModalBackdrop").classList.remove("open");
+      }
+
+      function renderGithubModal() {
+        const gh = (app.state && app.state.github && typeof app.state.github === "object") ? app.state.github : {};
+        const flow = (gh.login_flow && typeof gh.login_flow === "object") ? gh.login_flow : {};
+        const busyAction = Boolean(app.ghActionBusy);
+
+        const profEl = $("ghProfileContainer");
+        if (profEl) {
+          if (gh.logged_in && gh.login) {
+            const syncPill = gh.cli_synced
+              ? `<span class="pill pill-emerald"><span class="dot"></span>做题程序已同步</span>`
+              : `<span class="pill pill-amber"><span class="dot"></span>待同步做题平台通行证</span>`;
+            const gitMail = gh.git_user_email || gh.email || "";
+            const tp = (gh.tier_profile && typeof gh.tier_profile === "object") ? gh.tier_profile : {};
+            const tierInline = tp.available && (tp.user_points != null || tp.user_tier)
+              ? `当前 ${tp.user_points != null ? `${tp.user_points} 分` : "--"}${tp.user_tier ? ` · ${tp.user_tier}` : ""}`
+              : "上报、心跳与提交均自动使用当前账号";
+            profEl.innerHTML =
+              `<div class="gh-profile-card">` +
+                buildAvatarHtml(gh.login, gh.avatar_url, "lg") +
+                `<div class="gh-profile-info">` +
+                  `<div class="gh-profile-name"><span>${escHtml(gh.name || gh.login)}</span>${syncPill}</div>` +
+                  `<div class="gh-profile-handle">@${escHtml(gh.login)}${gitMail ? ` · ${escHtml(gitMail)}` : ""}</div>` +
+                  `<div class="gh-profile-meta">` +
+                    `<span class="tabular" style="color:var(--text-muted);">${escHtml(tierInline)}</span>` +
+                    (gh.updated_at ? `<span class="tabular" style="color:var(--text-muted);">更新于 ${escHtml(gh.updated_at)}</span>` : "") +
+                  `</div>` +
+                `</div>` +
+              `</div>`;
+          } else {
+            profEl.innerHTML =
+              `<div class="gh-profile-card">` +
+                buildAvatarHtml("", "", "lg") +
+                `<div class="gh-profile-info">` +
+                  `<div class="gh-profile-name"><span>尚未绑定 GitHub 账号</span><span class="pill pill-slate">未登录</span></div>` +
+                  `<div class="gh-profile-handle">${escHtml(gh.error || "点击下方「绑定新账号」，在浏览器中输入 8 位验证码即可零命令行完成绑定并同步做题程序。")}</div>` +
+                `</div>` +
+              `</div>`;
+          }
+        }
+
+        const accSec = $("ghAccountsSection");
+        const accList = $("ghAccountsList");
+        const accounts = Array.isArray(gh.accounts) ? gh.accounts : [];
+        if (accSec && accList) {
+          if (accounts.length > 1) {
+            accSec.style.display = "block";
+            accList.innerHTML = accounts.map((acc) => {
+              const login = String(acc.login || "");
+              const isAct = Boolean(acc.active) || (gh.logged_in && login.toLowerCase() === String(gh.login || "").toLowerCase());
+              return (
+                `<div class="gh-account-row${isAct ? " active" : ""}">` +
+                  `<div class="gh-account-row-left">` +
+                    buildAvatarHtml(login, acc.avatar_url, "sm") +
+                    `<span style="font-weight:${isAct ? 600 : 500};color:var(--text-primary);">@${escHtml(login)}</span>` +
+                  `</div>` +
+                  (isAct
+                    ? `<span class="pill pill-emerald" style="font-size:11px;">当前活跃</span>`
+                    : `<button class="btn btn-sm" type="button" data-gh-switch="${escHtml(login)}" ${busyAction || flow.active ? "disabled" : ""}>切换</button>`) +
+                `</div>`
+              );
+            }).join("");
+            accList.querySelectorAll("[data-gh-switch]").forEach((el) => {
+              el.addEventListener("click", () => switchGithubAccount(el.getAttribute("data-gh-switch")));
+            });
+          } else {
+            accSec.style.display = "none";
+            accList.innerHTML = "";
+          }
+        }
+
+        const flowBox = $("ghDeviceFlowBox");
+        if (flowBox) {
+          const showFlow = Boolean(flow.active || flow.phase === "error" || (flow.phase === "success" && flow.message));
+          flowBox.style.display = showFlow ? "block" : "none";
+          if (showFlow) {
+            const isCli = flow.mode === "cli";
+            $("ghDeviceTitle").textContent = isCli ? "Goldbach 做题平台通行证授权" : "GitHub 网页设备授权";
+            const phaseMap = {
+              starting: ["请求验证码...", "pill-indigo"],
+              awaiting_code: ["获取验证码...", "pill-indigo"],
+              waiting_approval: ["等待浏览器确认", "pill-amber"],
+              syncing: ["正在同步...", "pill-indigo"],
+              success: ["同步完成", "pill-emerald"],
+              error: ["授权失败", "pill-rose"],
+              cancelled: ["已取消", "pill-slate"],
+            };
+            const [pText, pCls] = phaseMap[flow.phase] || ["处理中", "pill-slate"];
+            const pill = $("ghDevicePhasePill");
+            pill.textContent = pText;
+            pill.className = `pill ${pCls}`;
+
+            const codeEl = $("ghDeviceCode");
+            const copyBtn = $("btnGhCopyAndOpen");
+            const cancelBtn = $("btnGhCancelLogin");
+            if (flow.user_code) {
+              codeEl.style.display = "block";
+              codeEl.textContent = flow.user_code;
+              copyBtn.style.display = flow.active ? "inline-flex" : "none";
+              copyBtn.disabled = false;
+            } else {
+              codeEl.style.display = flow.active ? "block" : "none";
+              codeEl.textContent = flow.active ? "获取中..." : "";
+              copyBtn.style.display = "none";
+            }
+            cancelBtn.style.display = flow.active ? "inline-flex" : "none";
+            $("ghDeviceMsg").textContent = flow.message || "";
+          }
+        }
+
+        const btnSync = $("btnGhSyncWorker");
+        const btnBind = $("btnGhBindNew");
+        const btnLogout = $("btnGhLogout");
+        const btnRefresh = $("btnGhRefresh");
+        if (btnRefresh) btnRefresh.disabled = busyAction;
+        if (btnBind) {
+          btnBind.disabled = busyAction || Boolean(flow.active) || !gh.gh_available;
+          btnBind.textContent = gh.logged_in ? "绑定新账号 / 切换" : "绑定 GitHub 账号";
+        }
+        if (btnLogout) {
+          btnLogout.style.display = gh.logged_in ? "inline-flex" : "none";
+          btnLogout.disabled = busyAction || Boolean(flow.active);
+        }
+        if (btnSync) {
+          btnSync.style.display = gh.logged_in ? "inline-flex" : "none";
+          btnSync.disabled = busyAction || Boolean(flow.active);
+          btnSync.textContent = gh.cli_synced ? "重新同步 Git / 做题程序" : "同步做题平台授权";
+        }
+      }
+
+      function openGithubModal() {
+        closePopovers();
+        closeTierModal();
+        renderGithubModal();
+        $("githubModalBackdrop").classList.add("open");
+        const gh = app.state && app.state.github;
+        if (!gh || !gh.updated_at) {
+          refreshGithubStatus(false);
+        }
+      }
+
+      function closeGithubModal() {
+        $("githubModalBackdrop").classList.remove("open");
+      }
+
+      async function refreshGithubStatus(showToast) {
+        if (app.ghActionBusy) return;
+        app.ghActionBusy = true;
+        renderGithubModal();
+        if ($("tierModalBackdrop") && $("tierModalBackdrop").classList.contains("open")) renderTierModal();
+        try {
+          const res = await apiRequest("/api/github/status?refresh=1");
+          if (res.ok && res.data && res.data.github) {
+            if (app.state) app.state.github = res.data.github;
+            renderGithubBadge();
+            if (showToast) {
+              const g = res.data.github;
+              toast(g.logged_in ? `GitHub 状态已刷新：@${g.login}` : "当前未登录 GitHub 账号", "info", 2800);
+            }
+          } else if (showToast) {
+            toast((res.data && res.data.error) || "刷新 GitHub 状态失败", "warn", 3500);
+          }
+        } finally {
+          app.ghActionBusy = false;
+          renderGithubModal();
+          if ($("tierModalBackdrop") && $("tierModalBackdrop").classList.contains("open")) renderTierModal();
+        }
+      }
+
+      async function switchGithubAccount(login) {
+        if (!login || app.ghActionBusy) return;
+        app.ghActionBusy = true;
+        renderGithubModal();
+        try {
+          const res = await apiRequest("/api/github/switch", { method: "POST", body: { login } });
+          if (res.data && res.data.github && app.state) {
+            app.state.github = res.data.github;
+            renderGithubBadge();
+          }
+          if (res.ok && res.data && res.data.ok) {
+            toast(res.data.message || `已切换至 @${login}`, res.data.cli_synced ? "success" : "info", 4200);
+          } else {
+            toast((res.data && res.data.error) || `切换账号失败`, "warn", 4500);
+          }
+        } finally {
+          app.ghActionBusy = false;
+          renderGithubModal();
+        }
+      }
+
+      async function startGithubLogin(mode) {
+        if (app.ghActionBusy) return;
+        app.ghActionBusy = true;
+        renderGithubModal();
+        try {
+          const res = await apiRequest("/api/github/login/start", { method: "POST", body: { mode: mode || "gh" } });
+          if (res.data && res.data.github && app.state) {
+            app.state.github = res.data.github;
+            renderGithubBadge();
+          }
+          if (!res.ok || !res.data || !res.data.ok) {
+            toast((res.data && res.data.error) || "启动 GitHub 网页授权失败", "warn", 4500);
+          }
+        } finally {
+          app.ghActionBusy = false;
+          renderGithubModal();
+        }
+      }
+
+      async function cancelGithubLogin() {
+        const res = await apiRequest("/api/github/login/cancel", { method: "POST", body: {} });
+        if (res.data && res.data.github && app.state) {
+          app.state.github = res.data.github;
+          renderGithubBadge();
+        }
+        toast("已取消 GitHub 授权流程", "info", 2400);
+      }
+
+      async function syncOrAuthorizeCli() {
+        const gh = (app.state && app.state.github) || {};
+        if (!gh.logged_in) return;
+        if (!gh.cli_synced) {
+          await startGithubLogin("cli");
+          return;
+        }
+        if (app.ghActionBusy) return;
+        app.ghActionBusy = true;
+        renderGithubModal();
+        try {
+          const res = await apiRequest("/api/github/sync", { method: "POST", body: {} });
+          if (res.data && res.data.github && app.state) {
+            app.state.github = res.data.github;
+            renderGithubBadge();
+          }
+          if (res.ok && res.data && res.data.ok) {
+            if (res.data.needs_cli_auth) {
+              toast("Git 署名已同步，但需完成做题平台通行证授权", "info", 3800);
+              await startGithubLogin("cli");
+            } else {
+              toast(`已全链路同步 @${gh.login} 至 Git 与做题程序`, "success", 3400);
+            }
+          } else {
+            toast((res.data && res.data.error) || "同步失败", "warn", 4000);
+          }
+        } finally {
+          app.ghActionBusy = false;
+          renderGithubModal();
+        }
+      }
+
+      async function copyCodeAndOpenDevice() {
+        const gh = (app.state && app.state.github) || {};
+        const flow = gh.login_flow || {};
+        const code = String(flow.user_code || "").trim();
+        const uri = String(flow.verification_uri || "https://github.com/login/device").trim();
+        if (code) {
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(code);
+              toast(`验证码 ${code} 已复制，请在打开的 GitHub 页面粘贴确认`, "success", 4200);
+            }
+          } catch {
+            toast(`请手动复制验证码：${code}`, "info", 4000);
+          }
+        }
+        window.open(uri, "_blank", "noopener");
+      }
+
+      async function logoutGithubConfirmed() {
+        if (app.ghActionBusy) return;
+        app.ghActionBusy = true;
+        renderGithubModal();
+        try {
+          const res = await apiRequest("/api/github/logout", { method: "POST", body: {} });
+          if (res.data && res.data.github && app.state) {
+            app.state.github = res.data.github;
+            renderGithubBadge();
+          }
+          if (res.ok && res.data && res.data.ok) {
+            toast(res.data.message || "已退出 GitHub 登录", "success", 3600);
+          } else {
+            toast((res.data && res.data.error) || "退出登录失败", "warn", 4500);
+          }
+        } finally {
+          app.ghActionBusy = false;
+          renderGithubModal();
+        }
       }
 
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.3").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.0").replace(/^v/i, "");
+        document.title = `Goldbach Watch Console · v${curVer}`;
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
 
@@ -3031,7 +4034,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.0.3").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.0").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -3563,9 +4566,23 @@
           const startedTs = (slot.started_ts != null && Number.isFinite(Number(slot.started_ts))) ? Number(slot.started_ts) : null;
           const liveElapsed = computeElapsedFromStartTs(startedTs, slot.elapsed_seconds, nowSec);
           const ptsCalibrated = slot.locked_points != null && slot.listed_points != null && Number(slot.locked_points) !== Number(slot.listed_points);
-          const ptsTitle = ptsCalibrated
-            ? `平台直传已校准锁定分值（原列表 ${slot.listed_points} 分 -> 锁定 ${slot.locked_points} 分）`
-            : (slot.locked_points != null ? `平台锁定分值 ${slot.locked_points} 分` : "列表预估分值");
+          const rawP = slot.raw_points != null ? Number(slot.raw_points) : (slot.listed_points != null ? Number(slot.listed_points) : null);
+          const expP = slot.expected_points != null ? Number(slot.expected_points) : null;
+          const multStr = (slot.multiplier != null && Number.isFinite(Number(slot.multiplier))) ? Number(slot.multiplier).toString() : "";
+          const ptsReduced = !ptsCalibrated && expP != null && rawP != null && expP !== rawP;
+          let ptsTagText = slot.points != null ? `${slot.points} 分` : "";
+          let ptsTagCls = "tag-indigo";
+          let ptsTitle = "列表预估分值";
+          if (ptsCalibrated) {
+            ptsTagCls = "tag-amber";
+            ptsTitle = `平台直传已校准锁定分值（原分 ${slot.listed_points} 分 -> 锁定 ${slot.locked_points} 分）`;
+          } else if (slot.locked_points != null) {
+            ptsTitle = `平台锁定分值 ${slot.locked_points} 分`;
+          } else if (ptsReduced) {
+            ptsTagText = `实得 ${expP} 分`;
+            ptsTagCls = expP === 0 ? "tag-slate" : "tag-amber";
+            ptsTitle = `预期实得 ${expP} 分（原分 ${rawP}${multStr ? ` × ${multStr}` : ""}）`;
+          }
 
           return `
             <div class="slot-card state-${escHtml(status)}">
@@ -3573,7 +4590,7 @@
                 <div class="slot-label">
                   <span>槽位 #${slot.slot}</span>
                   ${slot.problem ? `<span class="tag tag-slate">${escHtml(slot.problem)}</span>` : ""}
-                  ${slot.points != null ? `<span class="tag ${ptsCalibrated ? "tag-amber" : "tag-indigo"} tabular" title="${escHtml(ptsTitle)}">${slot.points} 分</span>` : ""}
+                  ${ptsTagText ? `<span class="tag ${ptsTagCls} tabular" title="${escHtml(ptsTitle)}">${escHtml(ptsTagText)}</span>` : ""}
                 </div>
                 ${pillHtml}
               </div>
@@ -3855,6 +4872,14 @@
             dispatchBtnHtml = `<button class="btn btn-sm btn-dispatch" type="button" data-ov-dispatch="menu" data-ov-prob="${escHtml(it.problem)}" data-ov-tid="${escHtml(it.task_id)}" ${anyBusy ? "disabled" : ""} title="选择空闲槽位立即派发">${isBusy ? "派发中..." : "派发至 ▾"}</button>`;
           }
 
+          const qRawP = it.raw_points != null ? Number(it.raw_points) : (it.points != null ? Number(it.points) : null);
+          const qExpP = it.expected_points != null ? Number(it.expected_points) : null;
+          const qMult = (it.multiplier != null && Number.isFinite(Number(it.multiplier))) ? Number(it.multiplier).toString() : "";
+          const qReduced = qExpP != null && qRawP != null && qExpP !== qRawP;
+          const qPtsHtml = qReduced
+            ? `<span class="tag ${qExpP === 0 ? "tag-slate" : "tag-amber"} tabular" title="${escHtml(`预期实得 ${qExpP} 分（原分 ${qRawP}${qMult ? ` × ${qMult}` : ""}）`)}">实得 ${qExpP} 分</span>`
+            : (it.points != null ? `<span class="tag tag-indigo tabular">${it.points} 分</span>` : "");
+
           return `
             <div class="queue-item">
               <div class="queue-top">
@@ -3862,7 +4887,7 @@
                   <div class="slot-tags" style="margin-bottom:4px;">
                     <span class="tag tag-slate tabular">#${idx + 1}</span>
                     <span class="tag">${escHtml(it.problem)}</span>
-                    ${it.points != null ? `<span class="tag tag-indigo tabular">${it.points} 分</span>` : ""}
+                    ${qPtsHtml}
                     ${it.fastpass_tag ? `<span class="tag ${fastpassBadgeClass(it.fastpass_tag)}">${escHtml(it.fastpass_tag)}</span>` : ""}
                   </div>
                   <div class="queue-tid mono">${escHtml(it.task_id)}</div>
@@ -3932,7 +4957,7 @@
           [/(\[预筛跳过\]|SKIPPED|CLOSED)/g, "hl-slate"],
           [/(\[接力补位\]|\[接力跳过\]|\[控制台\])/g, "hl-indigo"],
           [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|\[分值校准\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
-          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\]|\[后台核验\])/g, "hl-teal"],
+          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\]|\[后台核验\]|\[账号\]|\[前置熔断\])/g, "hl-teal"],
           [/(\[Git预热\]|\[Git自愈\]|\[Lean预热\]|\[Windows兼容\])/g, "hl-violet"],
           [/(\[手动派发\]|\[手动入队\]|ACCEPTED|权威核验通过|权威核验已通过)/g, "hl-emerald"],
           [/(\[手动终止\]|REJECTED|TERMINATED|PERM_DENIED|ERROR)/g, "hl-rose"],
@@ -4203,6 +5228,8 @@
         $("cfgPrewarmInterval").value = cfg.prewarm_interval ?? 180;
         $("cfgLeanWarmupInterval").value = cfg.lean_warmup_interval ?? 300;
         $("cfgSite").value = cfg.site || "https://www.goldbach.tech";
+        $("cfgAllowZeroExpectedPoints").checked = Boolean(cfg.allow_zero_expected_points);
+        $("cfgMinExpectedPoints").value = cfg.min_expected_points ?? 0;
         $("cfgAllowPending").checked = Boolean(cfg.allow_pending);
         $("cfgAllowResearch").checked = Boolean(cfg.allow_research);
         $("cfgAllowTarget").checked = Boolean(cfg.allow_target);
@@ -4244,6 +5271,8 @@
             prewarm_interval: parseInt($("cfgPrewarmInterval").value, 10),
             lean_warmup_interval: parseInt($("cfgLeanWarmupInterval").value, 10),
             site: $("cfgSite").value.trim(),
+            allow_zero_expected_points: $("cfgAllowZeroExpectedPoints").checked,
+            min_expected_points: Number.isFinite(parseInt($("cfgMinExpectedPoints").value, 10)) ? parseInt($("cfgMinExpectedPoints").value, 10) : 0,
             allow_pending: $("cfgAllowPending").checked,
             allow_research: $("cfgAllowResearch").checked,
             allow_target: $("cfgAllowTarget").checked,
@@ -4325,6 +5354,7 @@
         if ("status" in patch) app.state.status = patch.status;
         if ("app_version" in patch) app.state.app_version = patch.app_version;
         if (patch.update_info && typeof patch.update_info === "object") app.state.update_info = patch.update_info;
+        if (patch.github && typeof patch.github === "object") app.state.github = patch.github;
         if ("backlog_scanning" in patch) app.state.backlog_scanning = Boolean(patch.backlog_scanning);
         if ("config" in patch) app.state.config = patch.config;
         if ("resolved_model" in patch) app.state.resolved_model = patch.resolved_model;
@@ -4349,6 +5379,9 @@
         }
         if ("app_version" in patch || (patch.update_info && typeof patch.update_info === "object")) {
           renderUpdateBadge();
+        }
+        if (patch.github && typeof patch.github === "object") {
+          renderGithubBadge();
         }
         if ("prewarm" in patch && patch.prewarm && typeof patch.prewarm === "object") { renderPrewarm(); renderSlots(); }
         if ((patch.rate_limit && typeof patch.rate_limit === "object") || Array.isArray(patch.resubmit_queue)) renderResubmitQueue();
@@ -4592,8 +5625,8 @@
       /* ---------- Event Wiring ---------- */
       function wireEvents() {
         $("btnTheme").addEventListener("click", () => {
-          const cur = document.documentElement.getAttribute("data-theme") || "light";
-          applyTheme(cur === "dark" ? "light" : "dark");
+          const curMode = normalizeThemeMode(document.documentElement.getAttribute("data-theme-mode"));
+          applyTheme(nextThemeMode(curMode), { source: "user" });
         });
 
         $("btnQuickModel").addEventListener("click", (e) => {
@@ -5015,6 +6048,36 @@
           });
         });
 
+        // GitHub Account & Tier modal controls (independent dialogs)
+        $("btnGithubAccount").addEventListener("click", openGithubModal);
+        if ($("userTierPill")) $("userTierPill").addEventListener("click", openTierModal);
+        $("btnCloseTierModal").addEventListener("click", closeTierModal);
+        $("btnTierClose").addEventListener("click", closeTierModal);
+        $("tierModalBackdrop").addEventListener("click", (e) => {
+          if (e.target === $("tierModalBackdrop")) closeTierModal();
+        });
+        $("btnTierRefresh").addEventListener("click", () => refreshGithubStatus(true));
+        $("btnCloseGithubModal").addEventListener("click", closeGithubModal);
+        $("githubModalBackdrop").addEventListener("click", (e) => {
+          if (e.target === $("githubModalBackdrop")) closeGithubModal();
+        });
+        $("btnGhRefresh").addEventListener("click", () => refreshGithubStatus(true));
+        $("btnGhSyncWorker").addEventListener("click", syncOrAuthorizeCli);
+        $("btnGhBindNew").addEventListener("click", () => startGithubLogin("gh"));
+        $("btnGhCopyAndOpen").addEventListener("click", copyCodeAndOpenDevice);
+        $("btnGhCancelLogin").addEventListener("click", cancelGithubLogin);
+        $("btnGhLogout").addEventListener("click", () => {
+          const gh = (app.state && app.state.github) || {};
+          const login = gh.login || "当前账号";
+          openConfirm({
+            title: `确认退出 GitHub 账号 @${login}？`,
+            body: `将安全登出本机 GitHub CLI 中的 @${login} 并清理对应的做题程序本地通行证缓存；存在攻关或核验中的槽位时会自动拦截。`,
+            confirmLabel: "确认退出",
+            danger: true,
+            onConfirm: logoutGithubConfirmed,
+          });
+        });
+
         // Refresh timers immediately when tab/window returns to foreground
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState === "visible") tickTimers();
@@ -5023,7 +6086,7 @@
           tickTimers();
         });
 
-        // Escape key closes topmost modal first, otherwise popovers/update modal/drawer
+        // Escape key closes topmost modal first, otherwise popovers/update/github modal/drawer
         document.addEventListener("keydown", (e) => {
           if (e.key === "Escape") {
             if ($("modalBackdrop").classList.contains("open")) {
@@ -5032,6 +6095,8 @@
             }
             closePopovers();
             closeUpdateModal();
+            closeTierModal();
+            closeGithubModal();
             closeSettings();
           }
         });
@@ -5039,9 +6104,16 @@
 
       /* ---------- Bootstrap ---------- */
       function init() {
-        let savedTheme = "light";
-        try { savedTheme = localStorage.getItem(THEME_KEY) || "light"; } catch {}
-        applyTheme(savedTheme);
+        const serverSynced = document.documentElement.getAttribute("data-server-theme-synced") === "1";
+        const serverMode = document.documentElement.getAttribute("data-theme-mode") || "";
+        let savedMode = "";
+        if (serverSynced && serverMode) {
+          savedMode = serverMode;
+        } else {
+          try { savedMode = localStorage.getItem(THEME_KEY) || ""; } catch {}
+          if (!savedMode) savedMode = serverMode || "light";
+        }
+        applyTheme(normalizeThemeMode(savedMode), { source: "init" });
         wireEvents();
         fetchFullState().then(() => connectSSE());
         setInterval(tickTimers, 1000);

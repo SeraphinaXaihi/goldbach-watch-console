@@ -15,12 +15,16 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import ctypes
 from datetime import datetime
+import gzip
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import queue
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -28,6 +32,7 @@ import threading
 import time
 from typing import Any, Callable
 import urllib.error
+from urllib.parse import urlparse
 import urllib.request
 import zipfile
 
@@ -41,6 +46,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 CLI_SCRIPT = SCRIPT_DIR / "goldbach-proofs-cli" / "goldbach_cli.py"
 FAST_CHECK_SCRIPT = SCRIPT_DIR / "fast_check.py"
 WORK_DIR = SCRIPT_DIR / "goldbach-work"
+MAIN_GRH_BUILD_LIB_DIR = WORK_DIR / "lean" / ".lake" / "build" / "lib" / "lean"
+MAIN_GRH_OLEAN_PATH = MAIN_GRH_BUILD_LIB_DIR / "Main.olean"
 WORKTREES_DIR = SCRIPT_DIR / "goldbach-worktrees"
 STATE_FILE = SCRIPT_DIR / ".watch_tasks_seen.json"
 LOCK_FILE = SCRIPT_DIR / ".watch_tasks_agy.lock"
@@ -52,7 +59,7 @@ LOG_DIR = SCRIPT_DIR / "watch_tasks_logs"
 RESUBMIT_WORKTREE_DIR = WORKTREES_DIR / "resubmit-runner"
 UPDATE_BACKUP_DIR = SCRIPT_DIR / ".update_backup"
 
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.1.0"
 DEFAULT_GITHUB_REPO = "SeraphinaXaihi/goldbach-watch-console"
 GITHUB_REPO = (os.environ.get("GOLDBACH_WATCH_GITHUB_REPO") or DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
 UPDATE_WHITELIST_FILES: tuple[str, ...] = (
@@ -61,6 +68,7 @@ UPDATE_WHITELIST_FILES: tuple[str, ...] = (
     "dashboard.html",
     "fast_check.py",
     "启动控制台.vbs",
+    "console_icon.ico",
     "README.md",
 )
 UPDATE_CORE_REQUIRED_FILES: tuple[str, ...] = ("watch_tasks.py", "web_server.py", "dashboard.html")
@@ -348,9 +356,105 @@ class EventHub:
                     pass
 
 
-def build_cli_env(site: str) -> dict[str, str]:
+def find_main_grh_lib_dir(main_repo_dir: Path | None = None) -> Path | None:
+    """探测主仓库已预编译的 GRH 只读 build 目录（优先顶层 .lake/build，兼容官方 dep-lib 的 Migrated/grh_show_term build）。"""
+    repo_dir = main_repo_dir if main_repo_dir is not None else WORK_DIR
+    for cand in (
+        repo_dir / "lean" / ".lake" / "build" / "lib" / "lean",
+        repo_dir / "lean" / "Migrated" / "lsernau" / "grh-lean" / "grh_show_term" / ".lake" / "build" / "lib" / "lean",
+    ):
+        if (cand / "Main.olean").is_file():
+            return cand
+    return None
+
+
+def is_main_grh_prebuilt(main_repo_dir: Path | None = None) -> bool:
+    """检查主仓库是否已预编译 GRH 共享库 Main.olean（零副作用 stat）。"""
+    return find_main_grh_lib_dir(main_repo_dir=main_repo_dir) is not None
+
+
+def build_agy_lean_path(
+    slot_work_dir: Path,
+    *,
+    main_repo_dir: Path | None = None,
+    base_lean_path: str = "",
+) -> str:
+    """构造透传给 agy 子进程的 LEAN_PATH：槽位路径在前，主仓顶层 Conjectures 缓存与主仓 GRH 只读路径依次在后。"""
+    repo_root = main_repo_dir if main_repo_dir is not None else WORK_DIR
+    main_top_lib = repo_root / "lean" / ".lake" / "build" / "lib" / "lean"
+    main_grh_lib = find_main_grh_lib_dir(main_repo_dir=repo_root)
+    if not main_top_lib.is_dir() and main_grh_lib is None:
+        return base_lean_path
+
+    slot_lean_dir = slot_work_dir / "lean"
+    slot_pkg_root = slot_lean_dir / ".lake" / "packages"
+    slot_lib = slot_lean_dir / ".lake" / "build" / "lib" / "lean"
+
+    tail_norms: set[str] = set()
+    for p in (main_top_lib, main_grh_lib):
+        if p is not None:
+            try:
+                tail_norms.add(os.path.normcase(str(p.resolve())))
+            except OSError:
+                tail_norms.add(os.path.normcase(str(p)))
+
+    entries: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str | Path) -> None:
+        raw = str(p).strip()
+        if not raw:
+            return
+        try:
+            key = os.path.normcase(str(Path(raw).resolve()))
+        except OSError:
+            key = os.path.normcase(raw)
+        if key not in seen:
+            seen.add(key)
+            entries.append(raw)
+
+    if base_lean_path:
+        for part in base_lean_path.split(os.pathsep):
+            raw = part.strip()
+            if not raw:
+                continue
+            try:
+                part_key = os.path.normcase(str(Path(raw).resolve()))
+            except OSError:
+                part_key = os.path.normcase(raw)
+            # 先跳过与主仓相同的旧项，确保槽位路径永远排在主仓只读路径之前
+            if part_key not in tail_norms:
+                _add(raw)
+
+    if slot_pkg_root.is_dir():
+        for child in sorted(slot_pkg_root.iterdir()):
+            lib_dir = child / ".lake" / "build" / "lib" / "lean"
+            if lib_dir.is_dir():
+                _add(lib_dir)
+    _add(slot_lib)
+    if main_top_lib.is_dir():
+        _add(main_top_lib)
+    if main_grh_lib is not None:
+        _add(main_grh_lib)
+    return os.pathsep.join(entries)
+
+
+def build_cli_env(
+    site: str,
+    *,
+    work_dir: Path | None = None,
+    main_repo_dir: Path | None = None,
+) -> dict[str, str]:
     env = os.environ.copy()
     env["GOLDBACH_SITE"] = site.rstrip("/")
+    if work_dir is not None:
+        lean_path = build_agy_lean_path(
+            work_dir,
+            main_repo_dir=main_repo_dir,
+            base_lean_path=env.get("LEAN_PATH", ""),
+        )
+        if lean_path:
+            env["LEAN_PATH"] = lean_path
     return env
 
 
@@ -399,9 +503,10 @@ def _run_cmd(
     )
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+def _atomic_write_json(path: Path, payload: dict[str, Any] | list[Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -899,6 +1004,9 @@ class AgyConcurrencyGuard:
                 "candidate_points": None,
                 "listed_points": None,
                 "locked_points": None,
+                "expected_points": None,
+                "raw_points": None,
+                "multiplier": None,
                 "terminated_reason": None,
                 "terminating": False,
             }
@@ -921,9 +1029,14 @@ class AgyConcurrencyGuard:
         fastpass_tag: str = "",
         started_mono: float | None = None,
         candidate_points: int | None = None,
+        expected_points: int | None = None,
+        raw_points: int | None = None,
+        multiplier: float | None = None,
     ) -> None:
         with self._thread_lock:
             if (rt := self._runtime.get(slot_idx)) is not None:
+                eff_raw = raw_points if isinstance(raw_points, int) else candidate_points
+                eff_pts = expected_points if isinstance(expected_points, int) else candidate_points
                 rt.update(
                     problem=problem,
                     task_ids=list(task_ids),
@@ -934,8 +1047,11 @@ class AgyConcurrencyGuard:
                     agy_model=agy_model,
                     agy_effort=agy_effort,
                     fastpass_tag=fastpass_tag,
-                    candidate_points=candidate_points,
-                    listed_points=candidate_points,
+                    candidate_points=eff_pts,
+                    listed_points=eff_raw,
+                    expected_points=expected_points if isinstance(expected_points, int) else None,
+                    raw_points=eff_raw,
+                    multiplier=float(multiplier) if isinstance(multiplier, (int, float)) and not isinstance(multiplier, bool) else None,
                 )
             if slot_idx in self._slots:
                 self._slots[slot_idx]["work_dir"] = str(work_dir)
@@ -1479,6 +1595,9 @@ class AgyConcurrencyGuard:
                     "points": rt.get("candidate_points"),
                     "listed_points": rt.get("listed_points"),
                     "locked_points": rt.get("locked_points"),
+                    "expected_points": rt.get("expected_points"),
+                    "raw_points": rt.get("raw_points"),
+                    "multiplier": rt.get("multiplier"),
                     "work_dir": str(rt.get("work_dir") or s.get("work_dir") or ""),
                     "started_at": str(s.get("started_at") or ""),
                     "started_ts": started_ts,
@@ -1695,41 +1814,60 @@ def _git_short_rev(repo_dir: Path, rev: str) -> str:
         return ""
 
 
-def prewarm_git_origin(*, min_age_seconds: float = 0.0, nonblocking: bool = False, log_unchanged: bool = False) -> bool:
-    """轻量级 `git fetch --no-tags origin main` 预热主仓库 origin/main（不触碰工作区）。"""
+GIT_FETCH_MIN_INTERVAL_SECONDS = 18.0
+
+
+def _fetch_origin_main_locked(*, min_age_seconds: float = GIT_FETCH_MIN_INTERVAL_SECONDS, log_prefix: str = "[Git预热]", log_unchanged: bool = False) -> tuple[bool, bool, float, str]:
+    """在已持有 _GIT_WORKTREE_LOCK 下执行带短时节流的 `git fetch --no-tags origin main`。
+    返回 (ok, throttled_cache_hit, cost_s, sha)。"""
     global _LAST_GIT_FETCH_TS, _LAST_GIT_FETCH_WALL, _LAST_GIT_COST_S, _LAST_GIT_ERROR, _LAST_ORIGIN_MAIN_SHA
+    eff_min = max(0.0, float(min_age_seconds))
+    now_mono = time.monotonic()
+    if eff_min > 0 and _LAST_GIT_FETCH_TS > 0 and (now_mono - _LAST_GIT_FETCH_TS) < eff_min:
+        sha = _LAST_ORIGIN_MAIN_SHA or _git_short_rev(WORK_DIR, "origin/main")
+        if sha:
+            _LAST_ORIGIN_MAIN_SHA = sha
+        return True, True, 0.0, sha
+
+    old_sha = _git_short_rev(WORK_DIR, "origin/main")
+    t0 = time.monotonic()
+    proc = _run_cmd(["git", "-C", str(WORK_DIR), "fetch", "--no-tags", "origin", "main"], timeout=45)
+    cost = time.monotonic() - t0
+    if proc.returncode != 0:
+        err = ((proc.stderr or proc.stdout).strip().splitlines() or ["unknown error"])[0]
+        _LAST_GIT_ERROR = err
+        _LAST_GIT_COST_S = round(cost, 2)
+        log(f"{log_prefix} fetch origin main 失败（耗时 {cost:.1f}s）: {err}")
+        return False, False, cost, old_sha
+
+    new_sha = _git_short_rev(WORK_DIR, "origin/main")
+    first_run = _LAST_GIT_FETCH_TS == 0.0
+    _LAST_GIT_FETCH_TS = time.monotonic()
+    _LAST_GIT_FETCH_WALL = now_str()
+    _LAST_GIT_COST_S = round(cost, 2)
+    _LAST_GIT_ERROR = ""
+    if new_sha:
+        _LAST_ORIGIN_MAIN_SHA = new_sha
+    if new_sha and old_sha and new_sha != old_sha:
+        log(f"{log_prefix} origin/main 已更新: {old_sha} -> {new_sha}（耗时 {cost:.1f}s）")
+    elif first_run or log_unchanged:
+        log(f"{log_prefix} origin/main 已就绪: {new_sha or 'unknown'}（耗时 {cost:.1f}s）")
+    return True, False, cost, (new_sha or old_sha)
+
+
+def prewarm_git_origin(*, min_age_seconds: float = GIT_FETCH_MIN_INTERVAL_SECONDS, nonblocking: bool = False, log_unchanged: bool = False) -> bool:
+    """轻量级 `git fetch --no-tags origin main` 预热主仓库 origin/main（内置短时节流，不触碰工作区）。"""
+    global _LAST_GIT_ERROR
     if not (WORK_DIR / ".git").exists():
         return False
-    if min_age_seconds > 0 and _LAST_GIT_FETCH_TS > 0 and (time.monotonic() - _LAST_GIT_FETCH_TS) < min_age_seconds:
+    eff_min = max(GIT_FETCH_MIN_INTERVAL_SECONDS, float(min_age_seconds)) if min_age_seconds > 0 else 0.0
+    if eff_min > 0 and _LAST_GIT_FETCH_TS > 0 and (time.monotonic() - _LAST_GIT_FETCH_TS) < eff_min:
         return True
     if not _GIT_WORKTREE_LOCK.acquire(blocking=not nonblocking):
         return False
     try:
-        if min_age_seconds > 0 and _LAST_GIT_FETCH_TS > 0 and (time.monotonic() - _LAST_GIT_FETCH_TS) < min_age_seconds:
-            return True
-        old_sha = _git_short_rev(WORK_DIR, "origin/main")
-        t0 = time.monotonic()
-        proc = _run_cmd(["git", "-C", str(WORK_DIR), "fetch", "--no-tags", "origin", "main"], timeout=45)
-        cost = time.monotonic() - t0
-        if proc.returncode != 0:
-            err = ((proc.stderr or proc.stdout).strip().splitlines() or ["unknown error"])[0]
-            _LAST_GIT_ERROR = err
-            _LAST_GIT_COST_S = round(cost, 2)
-            log(f"[Git预热] fetch origin main 失败（耗时 {cost:.1f}s）: {err}")
-            return False
-        new_sha = _git_short_rev(WORK_DIR, "origin/main")
-        first_run = _LAST_GIT_FETCH_TS == 0.0
-        _LAST_GIT_FETCH_TS = time.monotonic()
-        _LAST_GIT_FETCH_WALL = now_str()
-        _LAST_GIT_COST_S = round(cost, 2)
-        _LAST_GIT_ERROR = ""
-        if new_sha:
-            _LAST_ORIGIN_MAIN_SHA = new_sha
-        if new_sha and old_sha and new_sha != old_sha:
-            log(f"[Git预热] origin/main 已更新: {old_sha} -> {new_sha}（耗时 {cost:.1f}s）")
-        elif first_run or log_unchanged:
-            log(f"[Git预热] origin/main 已就绪: {new_sha or 'unknown'}（耗时 {cost:.1f}s）")
-        return True
+        ok, _, _, _ = _fetch_origin_main_locked(min_age_seconds=eff_min, log_prefix="[Git预热]", log_unchanged=log_unchanged)
+        return ok
     except Exception as exc:
         _LAST_GIT_ERROR = str(exc)
         log(f"[Git预热] 异常（忽略并在下轮重试）: {exc}")
@@ -1880,18 +2018,20 @@ def _sync_slot_worktree_locked(
     branch_name: str | None = None,
     allow_fetch: bool = True,
 ) -> Path:
-    """在持有 _GIT_WORKTREE_LOCK 下同步单个槽位 worktree；命中热槽位时走秒级快路径。"""
-    global _LAST_GIT_FETCH_TS, _LAST_ORIGIN_MAIN_SHA
+    """在持有 _GIT_WORKTREE_LOCK 下同步单个槽位 worktree；命中热槽位与短时 fetch 节流时走秒级快路径。"""
+    global _LAST_ORIGIN_MAIN_SHA
     slot_dir = WORKTREES_DIR / f"slot-{slot_idx}"
     WORKTREES_DIR.mkdir(parents=True, exist_ok=True)
-    if allow_fetch and (_LAST_GIT_FETCH_TS <= 0 or (time.monotonic() - _LAST_GIT_FETCH_TS) > 120):
-        fetch_proc = _run_cmd(["git", "-C", str(WORK_DIR), "fetch", "--no-tags", "origin", "main"], timeout=45)
-        if fetch_proc.returncode == 0:
-            _LAST_GIT_FETCH_TS = time.monotonic()
-            if sha := _git_short_rev(WORK_DIR, "origin/main"):
-                _LAST_ORIGIN_MAIN_SHA = sha
-        else:
+    if allow_fetch:
+        # 复用短时节流缓存（18s 内或预热刚刷新过绝不重复联网），最长 120s 兜底刷新
+        ok_f, _, _, sha_f = _fetch_origin_main_locked(
+            min_age_seconds=max(GIT_FETCH_MIN_INTERVAL_SECONDS, 120.0),
+            log_prefix=f"[槽位 #{slot_idx}]",
+        )
+        if not ok_f:
             log(f"警告：槽位 #{slot_idx} git fetch origin main 失败，将使用本地现有 origin/main")
+        elif sha_f:
+            _LAST_ORIGIN_MAIN_SHA = sha_f
 
     cur_sha = _LAST_ORIGIN_MAIN_SHA or _git_short_rev(WORK_DIR, "origin/main")
     if cur_sha:
@@ -2252,35 +2392,6 @@ def extract_whitelisted_update_zip(
     return staged
 
 
-def apply_staged_update_files(
-    staged_files: dict[str, Path],
-    target_dir: Path,
-    backup_dir: Path,
-    whitelist: tuple[str, ...] = UPDATE_WHITELIST_FILES,
-) -> tuple[list[str], Path]:
-    """备份现有核心文件至 backup_dir/<timestamp>/，并严格仅覆盖白名单文件，绝不触碰任何用户配置/日志/工作区。"""
-    allowed = set(whitelist)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    snap_backup_dir = backup_dir / stamp
-    snap_backup_dir.mkdir(parents=True, exist_ok=True)
-
-    updated: list[str] = []
-    for fname in whitelist:
-        if fname not in allowed or fname not in staged_files:
-            continue
-        src = Path(staged_files[fname])
-        if not src.is_file():
-            continue
-        dst = target_dir / fname
-        if dst.is_file():
-            shutil.copy2(dst, snap_backup_dir / fname)
-        tmp_dst = target_dir / f".{fname}.updating.tmp"
-        shutil.copy2(src, tmp_dst)
-        os.replace(tmp_dst, dst)
-        updated.append(fname)
-    return updated, snap_backup_dir
-
-
 def _windowless_python_executable() -> str:
     """Windows 下优先解析同目录 pythonw.exe，用于静默无感热更新重启脚本。"""
     exe = Path(sys.executable)
@@ -2392,6 +2503,990 @@ except Exception:
         **_hidden_subprocess_kwargs(),
     }
     subprocess.Popen([py_exe, str(helper_script), str(cfg_path)], **popen_kw)
+
+
+# ---------------------------------------------------------------------------
+# GitHub 账号管理、Device Flow 网页授权与做题程序全链路同步
+# ---------------------------------------------------------------------------
+
+_GH_TOKEN_REDACT_RE = re.compile(
+    r"(?:gh[opusr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{10,}|Bearer\s+[A-Za-z0-9._\-]{12,}|X-Goldbach-Auth:\s*\S+)",
+    re.IGNORECASE,
+)
+_GH_DEVICE_CODE_RE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b")
+_GH_DEVICE_URI_RE = re.compile(r"(https://github\.com/login/device[^\s\"'<>,;)]*)")
+_GH_LOGIN_SAFE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+
+
+def _terminate_process_tree(proc: subprocess.Popen[Any] | None) -> None:
+    """跨平台安全终止子进程及其子进程树（Windows 下静默无黑框 taskkill /T /F）。"""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            _run_cmd(["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=10)
+        else:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def sanitize_github_text(text: str) -> str:
+    """脱敏任何可能出现在错误或日志中的 GitHub Token / Goldbach 通行证，严禁透传到前端或日志。"""
+    if not text:
+        return ""
+    return _GH_TOKEN_REDACT_RE.sub("[REDACTED]", str(text))
+
+
+def find_gh_executable() -> str | None:
+    """定位本机 GitHub CLI (`gh`) 可执行文件。"""
+    found = shutil.which("gh")
+    if found:
+        return found
+    if os.name == "nt":
+        for cand in (
+            Path(os.environ.get("ProgramFiles") or r"C:\Program Files") / "GitHub CLI" / "gh.exe",
+            Path(os.environ.get("LOCALAPPDATA") or "") / "Programs" / "GitHub CLI" / "gh.exe",
+        ):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+def default_github_avatar_url(login: str) -> str:
+    clean = str(login or "").strip()
+    if not clean:
+        return ""
+    return f"https://github.com/{clean}.png?size=64"
+
+
+def goldbach_cli_auth_store_path() -> Path:
+    """严格对齐 goldbach_cli.config.user_auth_store_path() 的 90 天贡献者通行证存储路径。"""
+    base = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state"))
+    return base / "goldbach" / "auth-v1.json"
+
+
+def parse_gh_auth_hosts_json(raw_json: str) -> tuple[str, list[dict[str, Any]]]:
+    """解析 `gh auth status --json hosts` 输出，返回 (当前活跃 login, 已保存账号安全列表)。"""
+    try:
+        data = json.loads(raw_json)
+    except (TypeError, ValueError):
+        return "", []
+    hosts = data.get("hosts") if isinstance(data, dict) else None
+    if not isinstance(hosts, dict):
+        return "", []
+    entries = hosts.get("github.com")
+    if not isinstance(entries, list):
+        return "", []
+
+    active_login = ""
+    accounts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        login = str(item.get("login") or "").strip()
+        if not login or login.lower() in seen:
+            continue
+        seen.add(login.lower())
+        state = str(item.get("state") or "").strip().lower()
+        is_active = bool(item.get("active"))
+        if is_active and state in ("", "success"):
+            active_login = login
+        accounts.append({
+            "login": login,
+            "active": is_active,
+            "state": state or "unknown",
+            "avatar_url": default_github_avatar_url(login),
+        })
+    if not active_login and accounts:
+        first_ok = next((a["login"] for a in accounts if a.get("state") == "success"), "")
+        active_login = first_ok
+    accounts.sort(key=lambda a: (0 if a["active"] else 1, a["login"].lower()))
+    return active_login, accounts
+
+
+def parse_device_flow_output(text: str) -> tuple[str, str]:
+    """从 gh auth login --web 或 goldbach_cli.py auth 的输出中提取 (8位验证码, 授权网址)。"""
+    if not text:
+        return "", ""
+    clean = sanitize_github_text(text)
+    m_code = _GH_DEVICE_CODE_RE.search(clean)
+    m_uri = _GH_DEVICE_URI_RE.search(clean)
+    return (m_code.group(1) if m_code else ""), (m_uri.group(1) if m_uri else "")
+
+
+def check_cli_contributor_pass_status(login: str, *, auth_store_path: Path | None = None) -> dict[str, Any]:
+    """只读检查 goldbach-proofs-cli 本地 auth-v1.json 中指定账号是否已有有效 90 天贡献者通行证（不返回 token）。"""
+    clean = str(login or "").strip()
+    if not clean:
+        return {"synced": False, "expires_at": None}
+    store = auth_store_path if auth_store_path is not None else goldbach_cli_auth_store_path()
+    try:
+        if not store.is_file():
+            return {"synced": False, "expires_at": None}
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, dict):
+            return {"synced": False, "expires_at": None}
+        item = entries.get(clean.lower())
+        if (
+            isinstance(item, dict)
+            and isinstance(item.get("contributor_pass"), str)
+            and bool(item["contributor_pass"].strip())
+            and isinstance(item.get("expires_at"), int)
+            and item["expires_at"] > int(time.time()) + 3600
+        ):
+            return {"synced": True, "expires_at": int(item["expires_at"])}
+    except (OSError, ValueError):
+        return {"synced": False, "expires_at": None}
+    return {"synced": False, "expires_at": None}
+
+
+def touch_cli_contributor_pass_active(login: str, *, auth_store_path: Path | None = None) -> bool:
+    """若该账号已在 auth-v1.json 拥有有效通行证，刷新其 updated_at 使其成为无 handle 场景的首选通行证。"""
+    clean = str(login or "").strip()
+    if not clean:
+        return False
+    store = auth_store_path if auth_store_path is not None else goldbach_cli_auth_store_path()
+    try:
+        if not store.is_file():
+            return False
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, dict):
+            return False
+        key = clean.lower()
+        item = entries.get(key)
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("contributor_pass"), str)
+            and bool(item["contributor_pass"].strip())
+            and isinstance(item.get("expires_at"), int)
+            and item["expires_at"] > int(time.time()) + 3600
+        ):
+            return False
+        item["updated_at"] = int(time.time())
+        entries[key] = item
+        _atomic_write_json(store, entries)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def remove_cli_contributor_pass(login: str, *, auth_store_path: Path | None = None) -> bool:
+    """安全移除指定已登出账号在 auth-v1.json 中的本地通行证（绝不影响其他账号）。"""
+    clean = str(login or "").strip()
+    if not clean:
+        return False
+    store = auth_store_path if auth_store_path is not None else goldbach_cli_auth_store_path()
+    try:
+        if not store.is_file():
+            return False
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, dict):
+            return False
+        key = clean.lower()
+        if key not in entries:
+            return False
+        entries.pop(key, None)
+        _atomic_write_json(store, entries)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+# 来源：Goldbach-Proofs/goldbach-web deploy/web/control_plane/scoring_tiers.py（2026-12 实测 /api/v1/scoring-tiers 对齐）
+OFFICIAL_DEFAULT_SCORING_TIERS: tuple[dict[str, Any], ...] = (
+    {
+        "name": "L1 新手 / 轻量档",
+        "min_user_points": 0,
+        "min_full_task_points": 0,
+        "multiplier": 1.0,
+        "zero_below_task_points": 0,
+    },
+    {
+        "name": "L2 进阶档",
+        "min_user_points": 3000,
+        "min_full_task_points": 200,
+        "multiplier": 0.3,
+        "zero_below_task_points": 0,
+    },
+    {
+        "name": "L3 高分档",
+        "min_user_points": 10000,
+        "min_full_task_points": 500,
+        "multiplier": 0.1,
+        "zero_below_task_points": 200,
+    },
+    {
+        "name": "L4 顶分档",
+        "min_user_points": 20000,
+        "min_full_task_points": 1000,
+        "multiplier": 0.0,
+        "zero_below_task_points": 1000,
+    },
+)
+SCORING_TIERS_CACHE_TTL_SECONDS = 300.0
+_SCORING_TIERS_CACHE_LOCK = threading.Lock()
+_SCORING_TIERS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def default_tier_profile_dict() -> dict[str, Any]:
+    return {
+        "available": False,
+        "user_points": None,
+        "user_tier": "",
+        "tier_min_user_points": None,
+        "full_credit_threshold": None,
+        "zero_below_threshold": None,
+        "low_score_multiplier": None,
+        "tiers": [],
+        "next_tier": None,
+        "progress_pct": 0.0,
+        "tiers_source": "",
+        "exempt_refute": None,
+        "exempt_cut": None,
+        "source": "",
+        "updated_at": "",
+    }
+
+
+def default_github_state_dict() -> dict[str, Any]:
+    return {
+        "gh_available": bool(find_gh_executable()),
+        "logged_in": False,
+        "login": "",
+        "name": "",
+        "github_id": None,
+        "email": "",
+        "avatar_url": "",
+        "accounts": [],
+        "cli_synced": False,
+        "cli_pass_expires_at": None,
+        "git_user_name": "",
+        "git_user_email": "",
+        "tier_profile": default_tier_profile_dict(),
+        "updated_at": "",
+        "error": "",
+    }
+
+
+# ---------------------------------------------------------------------------
+# v3 任务预览（scoring_preview / pending_verifications）0-token 短时缓存与档位同步
+# ---------------------------------------------------------------------------
+
+V3_PREVIEW_CACHE_TTL_SECONDS = 18.0
+_V3_PREVIEW_CACHE_LOCK = threading.Lock()
+_V3_PREVIEW_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_TIER_PROFILE_CACHE_LOCK = threading.RLock()
+_TIER_PROFILE_CACHE: dict[str, Any] = default_tier_profile_dict()
+_LAST_KNOWN_V3_SAMPLE_TASK_ID: str = ""
+
+
+def _safe_int_val(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(round(val))
+    if isinstance(val, str):
+        s = val.strip()
+        if s and re.fullmatch(r"-?\d+", s):
+            return int(s)
+    return None
+
+
+def _safe_float_val(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    if isinstance(val, str):
+        try:
+            return float(val.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _read_local_contributor_pass_for_http(login: str = "") -> str:
+    """只读读取本地 goldbach-proofs-cli 通行证用于只读 GET /api/v1/scoring-tiers，严禁写入日志或返回给前端。"""
+    env_pass = os.environ.get("GOLDBACH_AUTH_PASS", "").strip()
+    if env_pass:
+        return env_pass
+    store = goldbach_cli_auth_store_path()
+    try:
+        if not store.is_file():
+            return ""
+        entries = json.loads(store.read_text(encoding="utf-8"))
+        if not isinstance(entries, dict):
+            return ""
+        now_i = int(time.time())
+        clean_login = str(login or "").strip().lower()
+        if clean_login:
+            item = entries.get(clean_login)
+            if isinstance(item, dict) and isinstance(item.get("contributor_pass"), str) and isinstance(item.get("expires_at"), int) and item["expires_at"] > now_i + 60:
+                return item["contributor_pass"].strip()
+        best_pass = ""
+        best_upd = -1
+        for item in entries.values():
+            if not isinstance(item, dict):
+                continue
+            tok = item.get("contributor_pass")
+            exp = item.get("expires_at")
+            upd = item.get("updated_at", 0)
+            if isinstance(tok, str) and tok and isinstance(exp, int) and exp > now_i + 60 and isinstance(upd, int) and upd >= best_upd:
+                best_pass = tok.strip()
+                best_upd = upd
+        return best_pass
+    except (OSError, ValueError):
+        return ""
+
+
+def fetch_platform_scoring_tiers(
+    site: str = DEFAULT_SITE,
+    *,
+    login: str = "",
+    force: bool = False,
+    timeout: int = 10,
+) -> dict[str, Any]:
+    """优先从平台实时接口 GET /api/v1/scoring-tiers 拉取完整档位表（5 分钟缓存），失败时安全回退官方默认档位表。"""
+    base_url = str(site or DEFAULT_SITE).strip().rstrip("/")
+    now_mono = time.monotonic()
+    if not force:
+        with _SCORING_TIERS_CACHE_LOCK:
+            hit = _SCORING_TIERS_CACHE.get(base_url)
+            if hit is not None and (now_mono - hit[0]) < SCORING_TIERS_CACHE_TTL_SECONDS:
+                return {**hit[1], "tiers": [dict(t) for t in hit[1].get("tiers") or []]}
+
+    headers = {
+        "Accept": "application/json",
+        "Accept-Encoding": "gzip",
+        "User-Agent": "goldbach-proofs-cli-v3/2.11.1",
+    }
+    auth_pass = _read_local_contributor_pass_for_http(login)
+    if auth_pass:
+        headers["X-Goldbach-Auth"] = auth_pass
+
+    try:
+        req = urllib.request.Request(f"{base_url}/api/v1/scoring-tiers", headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status == 200:
+                raw_bytes = resp.read()
+                if (resp.headers.get("Content-Encoding") or "").strip().lower() == "gzip":
+                    raw_bytes = gzip.decompress(raw_bytes)
+                data = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+                raw_tiers = data.get("tiers") if isinstance(data, dict) else None
+                if isinstance(raw_tiers, list) and raw_tiers:
+                    cfg = {
+                        "source": "live_api",
+                        "enabled": bool(data.get("enabled", True)),
+                        "exempt_refute": bool(data.get("exempt_refute", False)),
+                        "exempt_cut": bool(data.get("exempt_cut", True)),
+                        "tiers": [dict(t) for t in raw_tiers if isinstance(t, dict)],
+                    }
+                    with _SCORING_TIERS_CACHE_LOCK:
+                        _SCORING_TIERS_CACHE[base_url] = (time.monotonic(), cfg)
+                    return {**cfg, "tiers": [dict(t) for t in cfg["tiers"]]}
+    except Exception:
+        pass
+
+    return {
+        "source": "fallback",
+        "enabled": True,
+        "exempt_refute": False,
+        "exempt_cut": True,
+        "tiers": [dict(t) for t in OFFICIAL_DEFAULT_SCORING_TIERS],
+    }
+
+
+def _extract_tier_code(label: str, idx: int) -> str:
+    m = re.match(r"^\s*([A-Za-z]\d+)\b", str(label or ""))
+    return m.group(1).upper() if m else f"L{idx + 1}"
+
+
+def build_tier_progression(
+    user_points: int | None,
+    raw_tiers: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+    *,
+    current_tier_name: str = "",
+    current_full_threshold: int | None = None,
+    current_multiplier: float | None = None,
+    current_zero_below: int | None = None,
+) -> dict[str, Any]:
+    """基于官方档位表计算全档位区间、当前档位高亮、下一档位升级目标与档内进度百分比。"""
+    src_tiers = [dict(t) for t in (raw_tiers or OFFICIAL_DEFAULT_SCORING_TIERS) if isinstance(t, dict)]
+    if not src_tiers:
+        src_tiers = [dict(t) for t in OFFICIAL_DEFAULT_SCORING_TIERS]
+    src_tiers.sort(key=lambda t: _safe_int_val(t.get("min_user_points") if "min_user_points" in t else t.get("min_points")) or 0)
+
+    tiers_out: list[dict[str, Any]] = []
+    for idx, t in enumerate(src_tiers):
+        label = str(t.get("name") or t.get("label") or f"L{idx + 1}").strip()
+        min_pts = _safe_int_val(t.get("min_user_points") if "min_user_points" in t else t.get("min_points")) or 0
+        next_min = (
+            _safe_int_val(src_tiers[idx + 1].get("min_user_points") if "min_user_points" in src_tiers[idx + 1] else src_tiers[idx + 1].get("min_points"))
+            if idx + 1 < len(src_tiers)
+            else None
+        )
+        max_pts = (next_min - 1) if isinstance(next_min, int) and next_min > min_pts else None
+        full_th = _safe_int_val(t.get("min_full_task_points") if "min_full_task_points" in t else t.get("full_credit_threshold")) or 0
+        mult = _safe_float_val(t.get("multiplier"))
+        zero_below = _safe_int_val(t.get("zero_below_task_points")) or 0
+        tiers_out.append({
+            "code": _extract_tier_code(label, idx),
+            "label": label,
+            "min_points": min_pts,
+            "max_points": max_pts,
+            "full_credit_threshold": full_th,
+            "multiplier": round(mult, 4) if mult is not None else None,
+            "zero_below_task_points": zero_below,
+            "is_current": False,
+        })
+
+    cur_idx: int | None = None
+    if isinstance(user_points, int):
+        for idx, t in enumerate(tiers_out):
+            if user_points >= t["min_points"]:
+                cur_idx = idx
+    elif current_tier_name:
+        target_low = current_tier_name.strip().lower()
+        for idx, t in enumerate(tiers_out):
+            if t["label"].lower() == target_low or t["code"].lower() == target_low:
+                cur_idx = idx
+                break
+
+    if cur_idx is None and tiers_out:
+        cur_idx = 0
+
+    next_tier: dict[str, Any] | None = None
+    progress_pct = 0.0
+    cur_tier: dict[str, Any] | None = None
+    if cur_idx is not None and 0 <= cur_idx < len(tiers_out):
+        cur_tier = tiers_out[cur_idx]
+        cur_tier["is_current"] = True
+        # 若平台 scoring_preview 返回了更实时的生效参数，以平台实时值为准
+        if isinstance(current_full_threshold, int):
+            cur_tier["full_credit_threshold"] = current_full_threshold
+        if isinstance(current_zero_below, int):
+            cur_tier["zero_below_task_points"] = current_zero_below
+        if isinstance(current_multiplier, float) and 0.0 <= current_multiplier < 1.0:
+            cur_tier["multiplier"] = round(current_multiplier, 4)
+
+        if cur_idx + 1 < len(tiers_out):
+            nt = tiers_out[cur_idx + 1]
+            pts_val = user_points if isinstance(user_points, int) else cur_tier["min_points"]
+            needed = max(0, nt["min_points"] - pts_val)
+            span = max(1, nt["min_points"] - cur_tier["min_points"])
+            progress_pct = round(min(100.0, max(0.0, (pts_val - cur_tier["min_points"]) / span * 100.0)), 1)
+            next_tier = {
+                "code": nt["code"],
+                "label": nt["label"],
+                "min_points": nt["min_points"],
+                "points_needed": needed,
+            }
+        else:
+            progress_pct = 100.0
+
+    return {
+        "tiers": tiers_out,
+        "current_tier": cur_tier,
+        "next_tier": next_tier,
+        "progress_pct": progress_pct,
+    }
+
+
+def _enrich_tier_profile_with_progression(
+    profile: dict[str, Any],
+    *,
+    tiers_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    out = dict(profile)
+    u_pts = _safe_int_val(out.get("user_points"))
+    u_tier = str(out.get("user_tier") or "").strip()
+    if u_pts is None and not u_tier:
+        return out
+    t_cfg = tiers_cfg if isinstance(tiers_cfg, dict) else None
+    raw_tiers = t_cfg.get("tiers") if isinstance(t_cfg, dict) else (out.get("_raw_tiers") or OFFICIAL_DEFAULT_SCORING_TIERS)
+    prog = build_tier_progression(
+        u_pts,
+        raw_tiers,
+        current_tier_name=u_tier,
+        current_full_threshold=_safe_int_val(out.get("full_credit_threshold")),
+        current_multiplier=_safe_float_val(out.get("low_score_multiplier")),
+        current_zero_below=_safe_int_val(out.get("zero_below_threshold")),
+    )
+    cur_t = prog.get("current_tier")
+    out["tiers"] = prog["tiers"]
+    out["next_tier"] = prog["next_tier"]
+    out["progress_pct"] = prog["progress_pct"]
+    if isinstance(cur_t, dict):
+        if not out.get("user_tier"):
+            out["user_tier"] = cur_t["label"]
+        if out.get("tier_min_user_points") is None:
+            out["tier_min_user_points"] = cur_t["min_points"]
+        if out.get("full_credit_threshold") is None:
+            out["full_credit_threshold"] = cur_t["full_credit_threshold"]
+        if out.get("zero_below_threshold") is None:
+            out["zero_below_threshold"] = cur_t["zero_below_task_points"]
+        if out.get("low_score_multiplier") is None:
+            out["low_score_multiplier"] = cur_t["multiplier"]
+    if isinstance(t_cfg, dict):
+        out["tiers_source"] = str(t_cfg.get("source") or "")
+        out["exempt_refute"] = t_cfg.get("exempt_refute")
+        out["exempt_cut"] = t_cfg.get("exempt_cut")
+    elif not out.get("tiers_source"):
+        out["tiers_source"] = "fallback"
+    out.pop("_raw_tiers", None)
+    return out
+
+
+def _copy_tier_profile_dict(src: dict[str, Any]) -> dict[str, Any]:
+    snap = dict(src)
+    snap["tiers"] = [dict(t) for t in (src.get("tiers") or [])]
+    if isinstance(src.get("next_tier"), dict):
+        snap["next_tier"] = dict(src["next_tier"])
+    return snap
+
+
+def get_cached_user_tier_profile() -> dict[str, Any]:
+    with _TIER_PROFILE_CACHE_LOCK:
+        return _copy_tier_profile_dict(_TIER_PROFILE_CACHE)
+
+
+def reset_cached_user_tier_profile() -> None:
+    global _TIER_PROFILE_CACHE
+    with _TIER_PROFILE_CACHE_LOCK:
+        _TIER_PROFILE_CACHE = default_tier_profile_dict()
+
+
+def _update_cached_user_tier_profile(
+    preview: dict[str, Any],
+    *,
+    source: str = "v3_show",
+    tiers_cfg: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """从任意 v3 show 返回的 scoring_preview 中提取并更新全局个人总分与全档位进度缓存。"""
+    global _LAST_KNOWN_V3_SAMPLE_TASK_ID
+    tid = str(preview.get("id") or "").strip()
+    if tid:
+        _LAST_KNOWN_V3_SAMPLE_TASK_ID = tid
+    u_pts = _safe_int_val(preview.get("user_points"))
+    u_tier = str(preview.get("user_tier") or "").strip()
+    if u_pts is None and not u_tier:
+        return None
+    with _TIER_PROFILE_CACHE_LOCK:
+        cur = dict(_TIER_PROFILE_CACHE)
+        cur["available"] = True
+        if u_pts is not None:
+            cur["user_points"] = u_pts
+        if u_tier:
+            cur["user_tier"] = u_tier
+        if (tmin := _safe_int_val(preview.get("tier_min_user_points"))) is not None:
+            cur["tier_min_user_points"] = tmin
+        if (fth := _safe_int_val(preview.get("full_credit_threshold"))) is not None:
+            cur["full_credit_threshold"] = fth
+        if (zth := _safe_int_val(preview.get("zero_below_threshold"))) is not None:
+            cur["zero_below_threshold"] = zth
+        mult = _safe_float_val(preview.get("multiplier"))
+        if preview.get("reduced") and mult is not None and 0.0 <= mult < 1.0:
+            cur["low_score_multiplier"] = round(mult, 4)
+        cur["source"] = source
+        cur["updated_at"] = now_str()
+        enriched = _enrich_tier_profile_with_progression(cur, tiers_cfg=tiers_cfg)
+        _TIER_PROFILE_CACHE.clear()
+        _TIER_PROFILE_CACHE.update(enriched)
+        return _copy_tier_profile_dict(_TIER_PROFILE_CACHE)
+
+
+def parse_v3_task_preview(raw_data: Any) -> dict[str, Any] | None:
+    """解析 `goldbach_cli.py v3 show <task_id>` 返回的 JSON，统一提取原分、预期实得分、倍率、档位、总分与待核验份数。"""
+    if not isinstance(raw_data, dict):
+        return None
+    obj = raw_data.get("task") if isinstance(raw_data.get("task"), dict) else raw_data
+    if not isinstance(obj, dict):
+        return None
+    sp = obj.get("scoring_preview") if isinstance(obj.get("scoring_preview"), dict) else {}
+
+    points = _safe_int_val(obj.get("points"))
+    points_base = _safe_int_val(obj.get("points_base"))
+    raw_points = _safe_int_val(sp.get("task_raw_points"))
+    if raw_points is None:
+        raw_points = points if points is not None else points_base
+    expected_points = _safe_int_val(sp.get("expected_points"))
+    if expected_points is None and not sp:
+        expected_points = None
+    elif expected_points is None:
+        expected_points = raw_points
+
+    multiplier = _safe_float_val(sp.get("multiplier"))
+    if multiplier is None and expected_points is not None and raw_points is not None and raw_points > 0:
+        multiplier = round(expected_points / raw_points, 4)
+
+    reduced = bool(sp.get("reduced")) if "reduced" in sp else (
+        expected_points is not None and raw_points is not None and expected_points < raw_points
+    )
+
+    pv = _extract_pending_verifications(obj, raw_data if raw_data is not obj else None)
+    if pv is None:
+        for alt_key in ("pending_submissions", "active_submissions"):
+            val = _safe_int_val(obj.get(alt_key))
+            if val is not None:
+                pv = val
+                break
+
+    out = {
+        "id": str(obj.get("id") or "").strip(),
+        "desk": str(obj.get("desk") or obj.get("problem") or "").strip(),
+        "status": str(obj.get("status") or "").strip().lower(),
+        "readiness": str(obj.get("readiness") or "").strip().lower(),
+        "proved": bool(obj.get("proved")) or str(obj.get("status") or "").strip().lower() in ("proved", "resolved"),
+        "points": points,
+        "points_base": points_base,
+        "raw_points": raw_points,
+        "expected_points": expected_points,
+        "multiplier": multiplier,
+        "reduced": reduced,
+        "user_points": _safe_int_val(sp.get("user_points")),
+        "user_tier": str(sp.get("user_tier") or sp.get("tier") or "").strip(),
+        "tier_min_user_points": _safe_int_val(sp.get("tier_min_user_points")),
+        "full_credit_threshold": _safe_int_val(sp.get("tier_min_full_task_points") if "tier_min_full_task_points" in sp else sp.get("full_credit_threshold")),
+        "zero_below_threshold": _safe_int_val(sp.get("tier_zero_below_task_points")),
+        "scoring_reason": str(sp.get("reason") or "").strip(),
+        "scoring_warning": str(sp.get("warning") or "").strip(),
+        "pending_verifications": pv,
+        "scoring_preview": dict(sp) if sp else {},
+    }
+    _update_cached_user_tier_profile(out, source="v3_show")
+    return out
+
+
+def fetch_v3_task_preview(
+    task_id: str,
+    site: str,
+    *,
+    force: bool = False,
+    timeout: int = 15,
+) -> dict[str, Any] | None:
+    """只读无黑框调用 `goldbach_cli.py v3 show <task_id>`（带 18 秒短时缓存）；非 v3 或接口异常时优雅降级返回 None。"""
+    tid = str(task_id or "").strip()
+    if not tid:
+        return None
+    cache_key = (site.rstrip("/"), tid)
+    now_mono = time.monotonic()
+    if not force:
+        with _V3_PREVIEW_CACHE_LOCK:
+            hit = _V3_PREVIEW_CACHE.get(cache_key)
+            if hit is not None and (now_mono - hit[0]) < V3_PREVIEW_CACHE_TTL_SECONDS:
+                return dict(hit[1])
+    try:
+        data = run_goldbach_cli(["v3", "show", tid], site=site, timeout=timeout, cwd=WORK_DIR)
+    except Exception:
+        return None
+    parsed = parse_v3_task_preview(data)
+    if parsed is None:
+        return None
+    with _V3_PREVIEW_CACHE_LOCK:
+        if len(_V3_PREVIEW_CACHE) >= 256:
+            oldest_k = min(_V3_PREVIEW_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _V3_PREVIEW_CACHE.pop(oldest_k, None)
+        _V3_PREVIEW_CACHE[cache_key] = (time.monotonic(), dict(parsed))
+    return parsed
+
+
+def evaluate_expected_points_gate(
+    expected_points: int | None,
+    raw_points: int | None = None,
+    multiplier: float | None = None,
+    *,
+    allow_zero_expected_points: bool = False,
+    min_expected_points: int = 0,
+) -> tuple[bool, str]:
+    """根据预期实得分判定是否放行：
+    - expected_points == 0：allow_zero_expected_points=True 直接放行，False 自动跳过；
+    - expected_points > 0 且 min_expected_points > 0 且 expected_points < min_expected_points：拦截；
+    - 无 v3 scoring_preview（expected_points is None）：优雅降级放行。
+    """
+    if expected_points is None:
+        return True, ""
+    mult_str = f"{multiplier:g}" if isinstance(multiplier, (int, float)) else ""
+    if isinstance(raw_points, int) and mult_str and (expected_points != raw_points or multiplier != 1.0):
+        calc_desc = f"原分 {raw_points} × {mult_str}"
+    elif isinstance(raw_points, int):
+        calc_desc = f"原分 {raw_points}"
+    else:
+        calc_desc = f"实得 {expected_points}"
+
+    if expected_points <= 0:
+        if allow_zero_expected_points:
+            return True, ""
+        return False, f"预期实得 0 分（{calc_desc}），已按配置跳过"
+    if isinstance(min_expected_points, int) and min_expected_points > 0 and expected_points < min_expected_points:
+        return False, f"预期实得 {expected_points} 分（{calc_desc}）< 最低门槛 {min_expected_points} 分，已跳过"
+    return True, ""
+
+
+def fetch_user_tier_profile(
+    site: str,
+    login: str = "",
+    *,
+    sample_task_id: str | None = None,
+    force: bool = False,
+    timeout: int = 15,
+) -> dict[str, Any]:
+    """最轻只读获取当前登录账号的全研究台个人总分、实时全档位表与升级进度（GET /api/v1/scoring-tiers + v3 show / rankings）。"""
+    tiers_cfg = fetch_platform_scoring_tiers(site, login=login, force=force, timeout=min(timeout, 12))
+    tid = str(sample_task_id or _LAST_KNOWN_V3_SAMPLE_TASK_ID or "").strip()
+    if not tid:
+        try:
+            t_data = run_goldbach_cli(
+                ["tasks", "--problem", "goldbach", "--compact", "--limit", "1"],
+                site=site,
+                timeout=timeout,
+                cwd=WORK_DIR,
+            )
+            tasks = t_data.get("tasks") if isinstance(t_data, dict) else None
+            if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict):
+                tid = str(tasks[0].get("id") or "").strip()
+        except Exception:
+            tid = ""
+
+    if tid:
+        prev = fetch_v3_task_preview(tid, site, force=force, timeout=timeout)
+        if prev is not None and (prev.get("user_points") is not None or prev.get("user_tier")):
+            _update_cached_user_tier_profile(prev, source="v3_show", tiers_cfg=tiers_cfg)
+            return get_cached_user_tier_profile()
+
+    # 兜底：若暂无开放题样本，尝试从 v3 rankings 匹配当前 login 获取全研究台总分
+    clean_login = str(login or "").strip().lower()
+    if clean_login:
+        try:
+            r_data = run_goldbach_cli(["v3", "rankings", "--limit", "200"], site=site, timeout=timeout, cwd=WORK_DIR)
+            rows = r_data.get("rankings") if isinstance(r_data, dict) else None
+            if isinstance(rows, list):
+                for row in rows:
+                    if isinstance(row, dict) and str(row.get("handle") or "").strip().lower() == clean_login:
+                        pts = _safe_int_val(row.get("points"))
+                        if pts is not None:
+                            _update_cached_user_tier_profile({"user_points": pts}, source="v3_rankings", tiers_cfg=tiers_cfg)
+                            return get_cached_user_tier_profile()
+        except Exception:
+            pass
+    cur = get_cached_user_tier_profile()
+    if cur.get("available"):
+        enriched = _enrich_tier_profile_with_progression(cur, tiers_cfg=tiers_cfg)
+        with _TIER_PROFILE_CACHE_LOCK:
+            _TIER_PROFILE_CACHE.clear()
+            _TIER_PROFILE_CACHE.update(enriched)
+        return get_cached_user_tier_profile()
+    return cur
+
+
+def default_github_login_flow_dict() -> dict[str, Any]:
+    return {
+        "active": False,
+        "mode": "gh",  # gh | cli
+        "phase": "idle",  # idle | starting | awaiting_code | waiting_approval | syncing | success | cancelled | error
+        "user_code": "",
+        "verification_uri": "",
+        "target_login": "",
+        "message": "",
+        "started_at": "",
+    }
+
+
+def fetch_github_account_status(
+    *,
+    gh_bin: str | None = None,
+    auth_store_path: Path | None = None,
+    timeout: int = 12,
+) -> dict[str, Any]:
+    """无黑框查询当前 GitHub CLI 登录状态、头像昵称、可切换账号列表与做题程序通行证同步状态（严禁含 Token）。"""
+    exe = gh_bin or find_gh_executable()
+    state = default_github_state_dict()
+    state["gh_available"] = bool(exe)
+    state["updated_at"] = now_str()
+    if not exe:
+        state["error"] = "未检测到 GitHub CLI (`gh`)，请先安装 `gh`。"
+        return state
+
+    try:
+        proc = _run_cmd([exe, "auth", "status", "--json", "hosts"], timeout=timeout)
+    except Exception as exc:
+        state["error"] = sanitize_github_text(f"查询 gh 登录状态失败: {exc}")[:200]
+        return state
+
+    raw_out = (proc.stdout or "").strip()
+    active_login, accounts = parse_gh_auth_hosts_json(raw_out) if raw_out.startswith("{") else ("", [])
+    state["accounts"] = accounts
+    if not active_login:
+        state["logged_in"] = False
+        if proc.returncode != 0 and not accounts:
+            err_txt = sanitize_github_text((proc.stderr or proc.stdout or "").strip())
+            if err_txt and "not logged into any" not in err_txt.lower():
+                state["error"] = err_txt[:200]
+        return state
+
+    state["logged_in"] = True
+    state["login"] = active_login
+    state["name"] = active_login
+    state["avatar_url"] = default_github_avatar_url(active_login)
+
+    # 通过 gh api user 获取真实头像、昵称、数字 ID 与公开邮箱（失败时优雅保留兜底值）
+    try:
+        api_proc = _run_cmd(
+            [exe, "api", "user", "--jq", "{login:.login, name:.name, avatar_url:.avatar_url, id:.id, email:.email}"],
+            timeout=timeout,
+        )
+        if api_proc.returncode == 0 and (api_proc.stdout or "").strip().startswith("{"):
+            profile = json.loads(api_proc.stdout)
+            if isinstance(profile, dict):
+                api_login = str(profile.get("login") or active_login).strip()
+                if api_login:
+                    state["login"] = api_login
+                api_name = str(profile.get("name") or "").strip()
+                state["name"] = api_name or state["login"]
+                api_avatar = str(profile.get("avatar_url") or "").strip()
+                state["avatar_url"] = api_avatar or default_github_avatar_url(state["login"])
+                if isinstance(profile.get("id"), int) and profile["id"] > 0:
+                    state["github_id"] = int(profile["id"])
+                api_email = str(profile.get("email") or "").strip()
+                if api_email:
+                    state["email"] = api_email
+                # 更新对应账号在 accounts 列表中的真实头像地址
+                for acc in state["accounts"]:
+                    if str(acc.get("login") or "").lower() == state["login"].lower():
+                        acc["avatar_url"] = state["avatar_url"]
+    except Exception:
+        pass
+
+    cli_pass_info = check_cli_contributor_pass_status(state["login"], auth_store_path=auth_store_path)
+    state["cli_synced"] = bool(cli_pass_info["synced"])
+    state["cli_pass_expires_at"] = cli_pass_info["expires_at"]
+    return state
+
+
+def sync_github_account_to_worker(
+    account_info: dict[str, Any] | None = None,
+    *,
+    work_dir: Path = WORK_DIR,
+    worktrees_dir: Path = WORKTREES_DIR,
+    auth_store_path: Path | None = None,
+    gh_bin: str | None = None,
+    active_slot_dirs: set[Path] | None = None,
+) -> dict[str, Any]:
+    """全链路同步当前 GitHub 账号至做题程序：gh setup-git -> auth-v1.json 置顶激活 -> 主仓及空闲槽位 Git 署名。"""
+    exe = gh_bin or find_gh_executable()
+    info = dict(account_info) if isinstance(account_info, dict) else fetch_github_account_status(
+        gh_bin=exe, auth_store_path=auth_store_path
+    )
+    login = str(info.get("login") or "").strip()
+    if not info.get("logged_in") or not login:
+        return {
+            "ok": False,
+            "error": "当前未登录 GitHub 账号，无法同步。",
+            "account": info,
+            "steps": [],
+            "cli_synced": False,
+            "needs_cli_auth": False,
+        }
+
+    steps: list[str] = []
+    warnings: list[str] = []
+
+    # 1. 刷新 gh auth setup-git 凭证助手
+    if exe:
+        try:
+            r_setup = _run_cmd([exe, "auth", "setup-git", "-h", "github.com"], timeout=15)
+            if r_setup.returncode == 0:
+                steps.append("gh_setup_git")
+            else:
+                warnings.append(sanitize_github_text(f"gh auth setup-git 返回 {r_setup.returncode}")[:120])
+        except Exception as exc:
+            warnings.append(sanitize_github_text(f"gh auth setup-git 异常: {exc}")[:120])
+
+    # 2. 同步刷新 goldbach-proofs-cli 通行证缓存（auth-v1.json）
+    cli_synced = touch_cli_contributor_pass_active(login, auth_store_path=auth_store_path)
+    if cli_synced:
+        steps.append("cli_contributor_pass")
+    cli_pass_info = check_cli_contributor_pass_status(login, auth_store_path=auth_store_path)
+    info["cli_synced"] = bool(cli_synced or cli_pass_info["synced"])
+    info["cli_pass_expires_at"] = cli_pass_info["expires_at"]
+
+    # 3. 构造标准 Git commit 署名（优先公开邮箱，否则 {id}+{login}@users.noreply.github.com）
+    git_name = str(info.get("name") or login).strip() or login
+    pub_email = str(info.get("email") or "").strip()
+    gh_id = info.get("github_id")
+    if pub_email:
+        git_email = pub_email
+    elif isinstance(gh_id, int) and gh_id > 0:
+        git_email = f"{gh_id}+{login}@users.noreply.github.com"
+    else:
+        git_email = f"{login}@users.noreply.github.com"
+
+    info["git_user_name"] = git_name
+    info["git_user_email"] = git_email
+
+    # 4. 更新主仓库本地 Git user.name / user.email（所有共享配置的 worktree 自动继承）
+    def _apply_git_identity(repo_path: Path, *, worktree_scope: bool = False) -> bool:
+        scope_flag = "--worktree" if worktree_scope else "--local"
+        try:
+            r1 = _run_cmd(["git", "config", scope_flag, "user.name", git_name], cwd=repo_path, timeout=10)
+            r2 = _run_cmd(["git", "config", scope_flag, "user.email", git_email], cwd=repo_path, timeout=10)
+            return r1.returncode == 0 and r2.returncode == 0
+        except Exception:
+            return False
+
+    if work_dir.is_dir() and (work_dir / ".git").exists():
+        if _apply_git_identity(work_dir, worktree_scope=False):
+            steps.append("main_git_config")
+        else:
+            warnings.append("主仓库 git user.name/user.email 写入失败")
+
+    # 5. 检查各空闲 slot-* worktree：若配置了独立 config.worktree，则一并同步；绝不触碰活跃槽位
+    busy_norm: set[str] = set()
+    for p in (active_slot_dirs or set()):
+        try:
+            busy_norm.add(os.path.normcase(str(Path(p).resolve())))
+        except OSError:
+            busy_norm.add(os.path.normcase(str(p)))
+
+    synced_slots: list[str] = []
+    if worktrees_dir.is_dir():
+        for child in sorted(worktrees_dir.iterdir()):
+            if not child.is_dir() or not child.name.startswith("slot-"):
+                continue
+            try:
+                child_norm = os.path.normcase(str(child.resolve()))
+            except OSError:
+                child_norm = os.path.normcase(str(child))
+            if child_norm in busy_norm:
+                continue
+            # 检查该 worktree 是否有独立 config.worktree（若无则自动继承主仓 .git/config）
+            wt_git_dir = work_dir / ".git" / "worktrees" / child.name
+            if (wt_git_dir / "config.worktree").is_file():
+                if _apply_git_identity(child, worktree_scope=True):
+                    synced_slots.append(child.name)
+    if synced_slots:
+        steps.append(f"slot_git_config:{','.join(synced_slots)}")
+
+    return {
+        "ok": True,
+        "account": info,
+        "steps": steps,
+        "warnings": warnings,
+        "cli_synced": bool(info["cli_synced"]),
+        "needs_cli_auth": not bool(info["cli_synced"]),
+        "git_user_name": git_name,
+        "git_user_email": git_email,
+    }
 
 
 def _extract_bilingual(val: Any) -> tuple[str, str]:
@@ -2540,19 +3635,44 @@ def evaluate_gap_prefilter(
     max_points: int | None = None,
     live_points: int | None = None,
     live_meta: dict[str, Any] | None = None,
+    allow_zero_expected_points: bool = False,
+    min_expected_points: int = 0,
+    v3_preview: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
-    """根据 prepare 返回的 gap 元数据与实时积分判断是否值得唤醒通知 / agy。"""
+    """根据 prepare 返回的 gap 元数据、v3 预期实得分与实时积分判断是否值得唤醒通知 / agy。"""
     lm = live_meta or {}
-    # 绝对最高优先级（高于难度标签直通）：已关闭、已有待核验提交、或前置依赖未证完一律拦截
-    status_str = str(gap.get("status") or lm.get("status") or "").strip().lower()
-    if status_str in ("closed", "proved", "resolved"):
-        return False, f"任务已关闭(status={status_str})"
+    vp = v3_preview if isinstance(v3_preview, dict) else (gap.get("_v3_preview") if isinstance(gap.get("_v3_preview"), dict) else {})
+    # 绝对最高优先级（高于难度标签直通）：已关闭、已有待核验提交、前置依赖未证完、预期实得分门禁一律拦截
+    status_str = str(vp.get("status") or gap.get("status") or lm.get("status") or "").strip().lower()
+    if status_str in ("closed", "proved", "resolved") or vp.get("proved") is True:
+        return False, f"任务已关闭(status={status_str or 'proved'})"
     if not allow_pending:
-        pv = _extract_pending_verifications(gap, lm)
+        pv = _safe_int_val(vp.get("pending_verifications"))
+        if pv is None:
+            pv = _extract_pending_verifications(gap, lm)
         if pv is not None and pv > 0:
             return False, f"已有待核验提交(pending_verifications={pv})"
     if dep_err := check_unproved_dependencies(gap, lm, proved_ids=proved_ids):
         return False, dep_err
+
+    # 预期实得分 0-token 门禁（优先级高于难度直通，防止直通放过折算归零题或低于用户门槛的题）
+    exp_pts = _safe_int_val(vp.get("expected_points"))
+    raw_pts = _safe_int_val(vp.get("raw_points"))
+    mult = _safe_float_val(vp.get("multiplier"))
+    if exp_pts is None and isinstance(gap.get("scoring_preview"), dict):
+        sp_g = gap["scoring_preview"]
+        exp_pts = _safe_int_val(sp_g.get("expected_points"))
+        raw_pts = _safe_int_val(sp_g.get("task_raw_points")) or raw_pts
+        mult = _safe_float_val(sp_g.get("multiplier"))
+    ok_pts, pts_reason = evaluate_expected_points_gate(
+        exp_pts,
+        raw_pts,
+        mult,
+        allow_zero_expected_points=allow_zero_expected_points,
+        min_expected_points=min_expected_points,
+    )
+    if not ok_pts:
+        return False, pts_reason
 
     # 题面完全匹配“难度：简单 / 难度：中等 / 难度：困难”时直接放行（免研究级内容误拦截，但仍受上述前置依赖硬约束）
     if (matched_tag := match_exact_fastpass_difficulty_tag(gap)) is not None:
@@ -2630,6 +3750,9 @@ def prefilter_candidate(
     max_points: int | None = None,
     live_points: int | None = None,
     live_meta: dict[str, Any] | None = None,
+    allow_zero_expected_points: bool = False,
+    min_expected_points: int = 0,
+    v3_preview: dict[str, Any] | None = None,
 ) -> tuple[bool, str, dict[str, Any] | None]:
     try:
         data = run_goldbach_cli(["prepare", task_id, "--problem", problem], site=site, timeout=30, cwd=WORK_DIR)
@@ -2645,10 +3768,24 @@ def prefilter_candidate(
     gap_enriched = dict(gap)
     if isinstance(tpl := data.get("template"), str) and tpl.strip():
         gap_enriched["_prepare_template"] = tpl
+
+    # 只读 v3 show 获取 scoring_preview（预期实得分/折算系数/个人档位）与待核验份数，命中 18s 缓存零开销
+    eff_preview = v3_preview if isinstance(v3_preview, dict) else fetch_v3_task_preview(task_id, site)
+    if isinstance(eff_preview, dict):
+        gap_enriched["_v3_preview"] = eff_preview
+        if eff_preview.get("expected_points") is not None:
+            gap_enriched["_expected_points"] = eff_preview.get("expected_points")
+        if eff_preview.get("raw_points") is not None:
+            gap_enriched["_raw_points"] = eff_preview.get("raw_points")
+        if eff_preview.get("multiplier") is not None:
+            gap_enriched["_multiplier"] = eff_preview.get("multiplier")
+        if eff_preview.get("pending_verifications") is not None:
+            gap_enriched["pending_verifications"] = eff_preview.get("pending_verifications")
+
     eff_proved_ids = proved_ids
     # 若题目声明了前置依赖且尚未拿到 proved_ids，也未由实时列表明确标注 readiness=ready，自动补查 catalogue 已证集合核验
     if eff_proved_ids is None and _extract_dep_ids(gap_enriched, live_meta):
-        lm_readiness = str((live_meta or {}).get("readiness") or gap_enriched.get("readiness") or "").strip().lower()
+        lm_readiness = str((live_meta or {}).get("readiness") or (eff_preview or {}).get("readiness") or gap_enriched.get("readiness") or "").strip().lower()
         if lm_readiness != "ready":
             eff_proved_ids = fetch_catalogue_proved_ids(problem, site)
     ok, reason = evaluate_gap_prefilter(
@@ -2658,8 +3795,11 @@ def prefilter_candidate(
         allow_target=allow_target,
         allow_pending=allow_pending,
         max_points=max_points,
-        live_points=live_points,
+        live_points=live_points if isinstance(live_points, int) else ((eff_preview or {}).get("points") if isinstance((eff_preview or {}).get("points"), int) else None),
         live_meta=live_meta,
+        allow_zero_expected_points=allow_zero_expected_points,
+        min_expected_points=min_expected_points,
+        v3_preview=eff_preview,
     )
     return ok, reason, gap_enriched
 
@@ -2724,6 +3864,8 @@ def prefilter_candidates_batch(
         to_check.append(merged)
 
     allow_pending = bool(getattr(args, "allow_pending", False))
+    allow_zero_exp = bool(getattr(args, "allow_zero_expected_points", False))
+    min_exp_pts = int(getattr(args, "min_expected_points", 0) or 0)
     passed_map: dict[str, dict[str, Any]] = {}
     skipped: list[tuple[str, str]] = []
     with ThreadPoolExecutor(max_workers=max(1, min(max(args.workers, 8), len(to_check)))) as pool:
@@ -2740,6 +3882,8 @@ def prefilter_candidates_batch(
                 max_points=args.max_points,
                 live_points=c.get("points") if isinstance(c.get("points"), int) else None,
                 live_meta=c.get("_live_meta") if isinstance(c.get("_live_meta"), dict) else None,
+                allow_zero_expected_points=allow_zero_exp,
+                min_expected_points=min_exp_pts,
             ): c
             for c in to_check
         }
@@ -2759,11 +3903,21 @@ def prefilter_candidates_batch(
             if gap:
                 if enriched.get("points") is None:
                     enriched["points"] = gap.get("points_base")
+                if isinstance(gap.get("_expected_points"), int):
+                    enriched["expected_points"] = gap["_expected_points"]
+                if isinstance(gap.get("_raw_points"), int):
+                    enriched["raw_points"] = gap["_raw_points"]
+                if isinstance(gap.get("_multiplier"), (int, float)):
+                    enriched["multiplier"] = float(gap["_multiplier"])
                 plain_zh, _ = _extract_bilingual(gap.get("plain_statement"))
                 enriched["plain_zh"] = plain_zh
                 enriched["role"] = gap.get("role")
                 enriched["fastpass_difficulty_tag"] = match_exact_fastpass_difficulty_tag(gap) or ""
                 enriched["prepare_snapshot"] = _build_prepare_snapshot(gap)
+            enriched["grh_assessment"] = assess_grh_applicability(
+                {"id": tid, "problem": problem, **enriched},
+                enriched.get("prepare_snapshot"),
+            )
             passed_map[tid] = enriched
 
     passed = sorted((passed_map[c["id"]] for c in to_check if c["id"] in passed_map), key=_candidate_sort_key)
@@ -2778,6 +3932,224 @@ def is_candidate_id(task_id: str, include_conjectures: bool = False) -> bool:
     return include_conjectures or not any(kw in low for kw in EXCLUDED_ID_SUBSTRINGS)
 
 
+CATALOGUE_SAFE_BATCH_LIMIT = 9  # 实测平台 /api/catalogue-status 限流为 20 req/min（3s/req）、突发桶 10；留 10% 余量按 18 req/min & 桶 9 控制
+CATALOGUE_RATE_PER_SECOND = 18.0 / 60.0  # 0.30 req/s（严格低于平台 20 req/min 稳态红线，24h 挂机零 429）
+_HOT_CATALOGUE_DESKS: tuple[str, ...] = (
+    "goldbach",
+    "erdos",
+    "twin-primes",
+    "quadratic-primes",
+    "legendre",
+    "odd-perfect",
+    "planar-jacobian",
+)
+
+
+class _CatalogueFastClient:
+    """进程内单连接 HTTPS Keep-Alive + 内存 manifest 缓存 + 18 req/min 令牌桶客户端（与官方 CLI manifests-v1 缓存互通）。
+
+    相比每轮启 11 个 python.exe 子进程 + 11 次 TLS 握手 + 反复读 1.5MB 磁盘算 SHA-256，
+    单台耗时从 ~0.71s 降至 ~0.05s，并通过客户端令牌桶自动适配任意轮询间隔（10s/15s/20s/60s）永不撞 429。
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._conn_key: tuple[str, str, int] | None = None
+        self._conn: http.client.HTTPConnection | None = None
+        self._manifest_cache: dict[str, tuple[list[Any], str]] = {}
+        self._ssl_ctx = ssl.create_default_context()
+        self._tokens: float = float(CATALOGUE_SAFE_BATCH_LIMIT)
+        self._last_refill_mono: float = time.monotonic()
+        self._cooldown_until_mono: float = 0.0
+
+    def _refill_tokens_locked(self, now: float | None = None) -> float:
+        t = now if now is not None else time.monotonic()
+        if t > self._last_refill_mono:
+            elapsed = t - self._last_refill_mono
+            self._tokens = min(float(CATALOGUE_SAFE_BATCH_LIMIT), self._tokens + elapsed * CATALOGUE_RATE_PER_SECOND)
+            self._last_refill_mono = t
+        return self._tokens
+
+    def available_tokens(self) -> tuple[float, float]:
+        """返回 (当前可用令牌数, 剩余 429 冷却秒数)。"""
+        with self._lock:
+            now = time.monotonic()
+            rem_cd = max(0.0, self._cooldown_until_mono - now)
+            if rem_cd > 0.0:
+                self._tokens = 0.0
+                self._last_refill_mono = now
+                return 0.0, rem_cd
+            return self._refill_tokens_locked(now), 0.0
+
+    def _record_429_locked(self, retry_after_raw: str | None) -> float:
+        delay = 15.0
+        if retry_after_raw:
+            try:
+                delay = max(3.0, min(60.0, float(str(retry_after_raw).strip())))
+            except ValueError:
+                delay = 15.0
+        now = time.monotonic()
+        self._tokens = 0.0
+        self._last_refill_mono = now
+        self._cooldown_until_mono = max(self._cooldown_until_mono, now + delay)
+        return delay
+
+    @staticmethod
+    def _cache_dir() -> Path:
+        return Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "goldbach" / "manifests-v1"
+
+    @staticmethod
+    def _manifest_digest(manifest: list[Any]) -> str:
+        return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _has_env_proxy() -> bool:
+        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            if os.environ.get(k, "").strip():
+                return True
+        return False
+
+    def can_use_direct(self, site: str) -> bool:
+        if self._has_env_proxy():
+            return False
+        parsed = urlparse(site.strip())
+        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+
+    def _close_conn_locked(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+            self._conn_key = None
+
+    def _get_conn_locked(self, scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        key = (scheme, host, port)
+        if self._conn is not None and self._conn_key == key:
+            return self._conn
+        self._close_conn_locked()
+        if scheme == "https":
+            self._conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+        else:
+            self._conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        self._conn_key = key
+        return self._conn
+
+    def _load_manifest_locked(self, problem: str) -> tuple[list[Any] | None, str | None]:
+        cached = self._manifest_cache.get(problem)
+        if cached is not None:
+            return cached
+        cache_file = self._cache_dir() / f"{problem}.json"
+        if cache_file.is_file():
+            try:
+                raw = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    dig = self._manifest_digest(raw)
+                    self._manifest_cache[problem] = (raw, dig)
+                    return raw, dig
+            except (OSError, ValueError):
+                pass
+        return None, None
+
+    def _save_manifest_locked(self, problem: str, manifest: list[Any], dig: str) -> None:
+        self._manifest_cache[problem] = (manifest, dig)
+        try:
+            cdir = self._cache_dir()
+            cdir.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(cdir / f"{problem}.json", manifest)
+        except OSError:
+            pass
+
+    def fetch_catalogue_status(self, problem: str, site: str, *, timeout: float = 20.0) -> dict[str, Any]:
+        parsed = urlparse(site.strip())
+        scheme = parsed.scheme or "https"
+        host = parsed.hostname or "www.goldbach.tech"
+        port = parsed.port or (443 if scheme == "https" else 80)
+        base_path = parsed.path.rstrip("/")
+        prefix = "" if problem == "goldbach" else f"/problems/{problem}"
+
+        with self._lock:
+            self._refill_tokens_locked()
+            self._tokens = max(0.0, self._tokens - 1.0)
+            manifest, known_dig = self._load_manifest_locked(problem)
+            req_path = f"{base_path}{prefix}/api/catalogue-status?view=compact"
+            if known_dig:
+                req_path += f"&known_manifest={known_dig}"
+
+            headers = {
+                "Accept": "application/json",
+                "Accept-Encoding": "gzip",
+                "Connection": "keep-alive",
+                "User-Agent": f"Goldbach-Watch-Console/{APP_VERSION}",
+            }
+            staging = os.environ.get("GOLDBACH_STAGING_AUTH", "").strip()
+            if staging:
+                import base64
+                headers["X-Goldbach-Staging-Auth"] = (
+                    staging if staging.startswith("Basic ") else "Basic " + base64.b64encode(staging.encode("utf-8")).decode("ascii")
+                )
+
+            raw_body: bytes | None = None
+            status = 0
+            retry_after: str | None = None
+            content_enc = ""
+            # 连接被服务端空闲关闭时最多静默重连 1 次
+            for attempt in range(2):
+                try:
+                    conn = self._get_conn_locked(scheme, host, port, timeout)
+                    conn.request("GET", req_path, headers=headers)
+                    resp = conn.getresponse()
+                    status = int(resp.status)
+                    retry_after = resp.getheader("Retry-After")
+                    content_enc = str(resp.getheader("Content-Encoding") or "").strip().lower()
+                    raw_body = resp.read()
+                    if str(resp.getheader("Connection") or "").strip().lower() == "close":
+                        self._close_conn_locked()
+                    break
+                except (http.client.HTTPException, OSError):
+                    self._close_conn_locked()
+                    if attempt == 1:
+                        raise
+
+            if status == 429:
+                cd_s = self._record_429_locked(retry_after)
+                raise RuntimeError(f"HTTP 429 Too Many Requests (Retry-After={int(round(cd_s))}s)")
+            if status != 200 or raw_body is None:
+                raise RuntimeError(f"HTTP {status} from catalogue-status")
+
+            if raw_body and content_enc == "gzip":
+                try:
+                    raw_body = gzip.decompress(raw_body)
+                except OSError:
+                    pass
+            data = json.loads(raw_body.decode("utf-8", errors="replace"))
+            if "manifest" in data and isinstance(data["manifest"], list):
+                manifest = data["manifest"]
+                expected_sha = str(data.get("manifest_sha256") or "")
+                actual_sha = self._manifest_digest(manifest)
+                if expected_sha and actual_sha != expected_sha:
+                    raise ValueError("Catalogue manifest digest mismatch")
+                self._save_manifest_locked(problem, manifest, actual_sha)
+            elif not isinstance(manifest, list) or self._manifest_digest(manifest) != data.get("manifest_sha256"):
+                # 缓存意外失配：清缓存后由外层回退或下次重拉全量
+                self._manifest_cache.pop(problem, None)
+                raise ValueError("Catalogue manifest cache mismatch")
+
+            proved = set(data.get("proved") or [])
+            return {
+                "catalogue_revision": data.get("catalogue_revision"),
+                "desk": data.get("desk") or problem,
+                "gaps": [
+                    {"id": ident, "generated": generated, "statement_sha256": digest, "proved": i in proved}
+                    for i, (ident, generated, digest) in enumerate(manifest)
+                ],
+            }
+
+
+_CATALOGUE_FAST_CLIENT = _CatalogueFastClient()
+
+
 def fetch_poll_snapshot(
     mode: str,
     problem: str,
@@ -2790,7 +4162,20 @@ def fetch_poll_snapshot(
 ) -> tuple[set[str], list[dict[str, Any]], set[str] | None]:
     """返回单个研究台的 (全量 ID 集合, 候选列表, 已证明 ID 集合或 None)。"""
     if mode == "catalogue":
-        gaps = [g for g in (run_goldbach_cli(["catalogue-status", "--problem", problem], site=site).get("gaps") or []) if isinstance(g, dict)]
+        cat_data: dict[str, Any] | None = None
+        if _CATALOGUE_FAST_CLIENT.can_use_direct(site):
+            try:
+                cat_data = _CATALOGUE_FAST_CLIENT.fetch_catalogue_status(problem, site)
+            except RuntimeError as exc:
+                # 429 直接抛给上层记录轻量异常，绝不再回退 CLI 静默 sleep(15s) 拖死整轮
+                if "429" in str(exc):
+                    raise
+                cat_data = None
+            except Exception:
+                cat_data = None
+        if cat_data is None:
+            cat_data = run_goldbach_cli(["catalogue-status", "--problem", problem], site=site)
+        gaps = [g for g in (cat_data.get("gaps") or []) if isinstance(g, dict)]
         all_ids = {str(g["id"]) for g in gaps if g.get("id")}
         proved_ids = {str(g["id"]) for g in gaps if g.get("id") and g.get("proved")}
         candidates = [
@@ -2867,6 +4252,217 @@ def _format_prepared_snapshot_block(
     return "\n".join(lines) + "\n"
 
 
+GRH_CLASSIC_PROBLEMS = frozenset({"goldbach", "twin-primes", "legendre", "quadratic-primes"})
+GRH_EXCLUDED_PROBLEMS = frozenset({"mols-ten", "bsd"})
+
+_GRH_EXCLUDE_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "有限域/函数域多项式",
+        re.compile(
+            r"\bPolynomial\s*\(\s*ZMod\b|\bMvPolynomial\b|\bRatFunc\b"
+            r"|\bPolynomial\.(?:Monic|Irreducible|natDegree|degree)\b"
+            r"|\b(?:F3bgc|Fqodd|Fqkl\d*|Fqgl\d*|Fqsawin|Fqpoly|Char2|Drinfeld)\b"
+            r"|\bFq[A-Z0-9_][A-Za-z0-9_]*\b|\bFq\b"
+            r"|ZMod\s*\d+\s*\[|F_q\s*\[|𝔽_q|有限域多项式|函数域",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "有限域/函数域代号",
+        re.compile(r"(?:f3bgc|fqodd|fqkl|fqgl|fqsawin|fqpoly|char2|drinfeld)", re.IGNORECASE),
+    ),
+    (
+        "拉丁方/纯组合矩阵",
+        re.compile(r"\bSimpleGraph\b|\bMatrix\b|拉丁方|正交拉丁方|\bMOLS\b"),
+    ),
+    (
+        "椭圆曲线/BSD",
+        re.compile(r"\bEllipticCurve\b|\bWeierstrassCurve\b|椭圆曲线|Mordell-Weil|Tate-Shafarevich", re.IGNORECASE),
+    ),
+)
+
+_GRH_POLY_WITH_FF_RE = re.compile(r"\bPolynomial\b")
+_GRH_FF_CONTEXT_RE = re.compile(r"\b(?:ZMod|FiniteField|GaloisField|Irreducible|CharP)\b")
+
+_GRH_EASY_DIFFICULTY_RE = re.compile(r"难度\s*[:：]\s*(?:简单|基础|入门)")
+_GRH_HARD_DIFFICULTY_RE = re.compile(r"难度\s*[:：]\s*(?:困难|极难|研究|挑战)")
+_GRH_DIRECT_LFUNC_RE = re.compile(r"\b(?:DirichletCharacter|LFunction|riemannZeta|RiemannHypothesis)\b")
+
+_GRH_ELEMENTARY_ONLY_RE = re.compile(
+    r"代数恒等式|局部恒等式|恒等变形|初等整除|整除变形|纯组合|组合计数|鸽巢原理|二项式恒等式|递推恒等式"
+    r"|有限数值核验|有限枚举|有限补包|免计费|基数恒等式|逐项分解|elementary\s+identity|algebraic\s+identity"
+    r"|finite\s+check|combinatorial\s+identity",
+    re.IGNORECASE,
+)
+
+_GRH_HARD_BOTTLENECK_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("DirichletCharacter", re.compile(r"\bDirichletCharacter\b")),
+    ("LFunction", re.compile(r"\bLFunction\b")),
+    ("riemannZeta", re.compile(r"\briemannZeta\b")),
+    ("LiLiuRamp/坡道引擎", re.compile(r"\b(?:LiLiuRamp|CentralRamp|SwarSieve)\b|ramp[-_ ]?floor|短除数坡道|短除数和下界|短除数.{0,8}下界", re.IGNORECASE)),
+    (
+        "显式公式/零点/BV瓶颈",
+        re.compile(
+            r"显式公式|零点分布|无零区|零点估计|Siegel|Bombieri|Vinogradov|Elliott[- ]?Halberstam|Perron|Mellin"
+            r"|explicit\s+formula|zero[- ]?free|L-?函数|狄利克雷.{0,6}特征|黎曼.{0,6}零点|GRH",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "全尺度/等差数列素数主误差项",
+        re.compile(
+            r"全尺度.{0,12}素数|素数分布.{0,8}(?:下界|上界|误差|主项|估计)|等差数列.{0,10}素数.{0,10}(?:主项|误差|分布|下界|上界)"
+            r"|prime\s+distribution|arithmetic\s+progression.{0,20}(?:main\s+term|error\s+term|lower\s+bound|prime)",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_GRH_ANALYTIC_PRIME_OBJECTS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Nat.Prime", re.compile(r"\bNat\.Prime\b")),
+    ("vonMangoldt", re.compile(r"\bvonMangoldt\b")),
+    ("moebius", re.compile(r"\bmoebius\b")),
+    ("totient", re.compile(r"\b(?:Nat\.)?totient\b")),
+    ("primeCounting", re.compile(r"\bNat\.primeCounting\b")),
+    ("素数/解析数论", re.compile(r"素数分布|质数分布|等差数列|短除数|坡道|圆法|主弧|劣弧|筛法|Selberg|Chebyshev", re.IGNORECASE)),
+)
+
+_GRH_RAMP_SIEVE_RE = re.compile(
+    r"LiLiuRamp|CentralRamp|SwarSieve|ramp[-_ ]?floor|短除数|坡道|位图筛|有限尺度|\bramp\b|\bsieve\b",
+    re.IGNORECASE,
+)
+
+
+def assess_grh_applicability(
+    task: dict[str, Any] | str | None,
+    prepare_snapshot: dict[str, Any] | None = None,
+    *,
+    main_repo_dir: Path | None = None,
+) -> dict[str, Any]:
+    """轻量判定题目是否确属常规/初等步骤难以解决的古典解析数论瓶颈（适合按需启用 GRH），并实时检查 Main.olean 预编译状态。"""
+    task_dict = task if isinstance(task, dict) else {}
+    snap = prepare_snapshot if isinstance(prepare_snapshot, dict) else {}
+
+    task_id = str(
+        (task if isinstance(task, str) else "")
+        or task_dict.get("id")
+        or snap.get("id")
+        or ""
+    ).strip()
+    problem = str(task_dict.get("problem") or snap.get("problem") or "").strip().lower()
+    if not problem and task_id:
+        problem = str(infer_workbench_from_task_id(task_id) or "").strip().lower()
+    fastpass_tag = str(task_dict.get("fastpass_difficulty_tag") or "").strip()
+
+    prebuilt_ready = is_main_grh_prebuilt(main_repo_dir=main_repo_dir)
+
+    text_parts: list[str] = []
+    for raw in (
+        task_id,
+        fastpass_tag,
+        snap.get("file"),
+        snap.get("module"),
+        snap.get("statement"),
+        snap.get("template"),
+        snap.get("plain_zh"),
+        snap.get("brief_zh"),
+        task_dict.get("file"),
+        task_dict.get("module"),
+        task_dict.get("statement"),
+        task_dict.get("plain_zh"),
+        task_dict.get("brief_zh"),
+    ):
+        if isinstance(raw, str) and raw.strip():
+            text_parts.append(raw)
+    for bilingual_src in (task_dict.get("plain_statement"), task_dict.get("brief"), snap.get("plain_statement"), snap.get("brief")):
+        if bilingual_src:
+            zh, en = _extract_bilingual(bilingual_src)
+            if zh:
+                text_parts.append(zh)
+            if en and en != zh:
+                text_parts.append(en)
+    for imp_src in (snap.get("imports"), task_dict.get("imports")):
+        if isinstance(imp_src, list):
+            text_parts.extend(str(x) for x in imp_src if x)
+
+    combined = "\n".join(text_parts)
+
+    def _result(applicable: bool, reason: str, suggested: list[str] | None = None, ramp_hint: bool = False) -> dict[str, Any]:
+        return {
+            "grh_applicable": applicable,
+            "grh_prebuilt_ready": prebuilt_ready,
+            "inject_grh_guidance": bool(applicable and prebuilt_ready),
+            "ramp_sieve_hint": bool(applicable and ramp_hint),
+            "reason": reason,
+            "suggested_modules": list(suggested or []),
+        }
+
+    # 1. 严格排除：明显不适用古典 ζ(s)/L(s,χ) GRH 的研究台与特征（绝不误杀裸 ZMod）
+    if problem in GRH_EXCLUDED_PROBLEMS:
+        return _result(False, f"排除研究台({problem})")
+    for label, pat in _GRH_EXCLUDE_RULES:
+        if pat.search(combined):
+            return _result(False, f"排除特征({label})")
+    if _GRH_POLY_WITH_FF_RE.search(combined) and _GRH_FF_CONTEXT_RE.search(combined):
+        return _result(False, "排除特征(有限域多项式)")
+
+    # 2. 识别硬解析瓶颈与经典解析素数对象
+    bottleneck_hits = [label for label, pat in _GRH_HARD_BOTTLENECK_RULES if pat.search(combined)]
+    analytic_obj_hits = [label for label, pat in _GRH_ANALYTIC_PRIME_OBJECTS if pat.search(combined)]
+    has_direct_lfunc = bool(_GRH_DIRECT_LFUNC_RE.search(combined))
+    is_easy_difficulty = (fastpass_tag == "难度：简单") or bool(_GRH_EASY_DIFFICULTY_RE.search(combined))
+    is_hard_difficulty = (fastpass_tag == "难度：困难") or bool(_GRH_HARD_DIFFICULTY_RE.search(combined))
+
+    # 3. 常规初等可解过滤：低难度/简单题或纯局部代数/有限数值核验/组合题，避免误触发 ~70s Main 加载
+    if is_easy_difficulty and not has_direct_lfunc:
+        return _result(False, "低难度常规题(优先初等路线)")
+    if _GRH_ELEMENTARY_ONLY_RE.search(combined) and not bottleneck_hits:
+        return _result(False, "常规初等/局部代数/组合题(无需GRH)")
+
+    # 4. 收紧准入：须处于经典解析数论领域，且存在常规初等难以突破的硬信号
+    is_classic_domain = (problem in GRH_CLASSIC_PROBLEMS) or bool(analytic_obj_hits) or has_direct_lfunc
+    if is_classic_domain and (bottleneck_hits or (is_hard_difficulty and analytic_obj_hits)):
+        reason_parts: list[str] = []
+        if problem in GRH_CLASSIC_PROBLEMS:
+            reason_parts.append(f"经典领域:{problem}")
+        if bottleneck_hits:
+            reason_parts.append("硬瓶颈:" + ",".join(bottleneck_hits[:3]))
+        elif is_hard_difficulty and analytic_obj_hits:
+            reason_parts.append("高难解析:" + ",".join(analytic_obj_hits[:3]))
+        ramp_hint = bool(_GRH_RAMP_SIEVE_RE.search(combined))
+        suggested = ["Main"]
+        if ramp_hint or problem in ("goldbach", "twin-primes", "legendre"):
+            suggested.extend([
+                "Conjectures.Goldbach.LiLiuRampFloor.*",
+                "Conjectures.TwinPrimes.LiLiuRampFloor.SwarSieve",
+            ])
+        return _result(True, " / ".join(reason_parts), suggested=suggested, ramp_hint=ramp_hint)
+
+    return _result(False, "常规初等可解或未命中解析硬瓶颈")
+
+
+def resolve_task_print_timeout_minutes(
+    fastpass_difficulty_tag: str = "",
+    grh_assessment: dict[str, Any] | None = None,
+    *,
+    user_override_minutes: int | None = None,
+) -> tuple[int, str]:
+    """按题型/难度返回保守分级止损上限（分钟, 档位说明）；尊重用户显式覆写。"""
+    if isinstance(user_override_minutes, int) and user_override_minutes > 0:
+        return max(5, min(user_override_minutes, 60)), "自定义超时"
+    grh = grh_assessment if isinstance(grh_assessment, dict) else {}
+    if grh.get("grh_applicable") and grh.get("grh_prebuilt_ready"):
+        return 30, "GRH重型核验"
+    tag = str(fastpass_difficulty_tag or "").strip()
+    if tag == "难度：简单":
+        return 15, "简单题分级止损"
+    if tag == "难度：中等":
+        return 20, "中等题分级止损"
+    if tag == "难度：困难":
+        return 25, "困难题标准档"
+    return 25, "标准档"
+
+
 def build_attack_prompt(
     task_ids: list[str],
     problem: str,
@@ -2880,17 +4476,38 @@ def build_attack_prompt(
     allow_pending: bool = False,
     prepared_snapshot: dict[str, Any] | None = None,
     prechecked_branch: str = "",
+    grh_assessment: dict[str, Any] | None = None,
+    main_repo_dir: Path | None = None,
 ) -> str:
     id_list = "、".join(task_ids[:5])
     first_id = task_ids[0]
+    grh_info = (
+        grh_assessment
+        if isinstance(grh_assessment, dict)
+        else assess_grh_applicability(
+            {"id": first_id, "problem": problem, "fastpass_difficulty_tag": fastpass_difficulty_tag},
+            prepared_snapshot,
+            main_repo_dir=main_repo_dir,
+        )
+    )
+    grh_guidance_block = (
+        "   【GRH 与现成数论引擎调用纪律（常规优先、受阻再启）】\n"
+        "   - ① 先走常规路径（默认严禁 `import Main`）：先评估能否用常规初等方法、精简 Mathlib 或仓库轻量引理直接证明；"
+        "单次加载 `Main` 额外耗约 70~140 秒，常规步骤能通时**严禁** `import Main`；\n"
+        "   - ② 仅当常规/初等步骤无法解决时再启用 GRH：确遇实质解析瓶颈（如无条件显式 Bombieri–Vinogradov、回避 Siegel 零点、L-函数无零区，"
+        "或需复用 `Conjectures.Goldbach.LiLiuRampFloor.*`（`CentralRamp` 频谱）与 `Conjectures.TwinPrimes.LiLiuRampFloor.SwarSieve`（SWAR 位图筛））时，"
+        "才 `import Main` 降维（主仓已预编译且仅三大标准公理，含 `riemannHypothesis`、`LFunction_ne_zero_of_half_lt_re`、`LFunction_eq_zero_re`，用前核对签名）；\n"
+        "   - ③ 【防超时禁令】严禁在槽位内运行 `lake build Main`（已通过只读 `LEAN_PATH` 共享），校验统一用 `fast_check.py` 或 `lean.exe`；\n"
+        if (grh_info.get("grh_applicable") and grh_info.get("grh_prebuilt_ready"))
+        else ""
+    )
     wait_min_desc = (
-        f"{wait_timeout_seconds // 60} 分钟（{wait_timeout_seconds} 秒）"
+        f"{wait_timeout_seconds // 60} 分钟"
         if wait_timeout_seconds > 0 and wait_timeout_seconds % 60 == 0
         else (f"{wait_timeout_seconds} 秒" if wait_timeout_seconds > 0 else "不限时")
     )
     fastpass_note = (
-        f"（直通放行提示：本题题面已完全匹配“{fastpass_difficulty_tag}”，监控程序已直接放行；"
-        f"只要未遇 409 task_closed 且未触发 pending_verifications 跳过，请直接攻关，切勿因题面背景提及猜想或前沿名词而误跳过！）"
+        f"（已匹配“{fastpass_difficulty_tag}”直通：非 409 关闭或 pending 熔断请直接攻关，勿因背景名词误跳过）"
         if fastpass_difficulty_tag
         else ""
     )
@@ -2898,68 +4515,48 @@ def build_attack_prompt(
         ""
         if allow_pending
         else (
-            "【排队熔断】运行 report 后必须立刻检查返回 JSON 的 `pending_verifications` 字段："
-            "若 `pending_verifications > 0`（说明已有他人提交正在排 CI 核验），**立刻放弃本题、严禁编写或编译 Lean 代码**！"
-            "若候选列表还有下一题则立即用 `report <NEXT_ID> --problem "
-            f"{problem} --replace <lease_id>` 顺延切换；若无下一题则立刻输出 "
-            "`[RESULT: SKIPPED | <ID> | pending_verifications=<N>]` 并立刻结束退出以释放槽位！"
+            "【排队熔断】首次 report 及每次 renew-report 后立刻查 `pending_verifications`：只要尚未提交本机代码且 `> 0`，立即放弃止损、严禁继续写代码或编译，"
+            f"有下一题则 `report <NEXT_ID> --problem {problem} --replace <lease_id>` 顺延，否则立刻输出 "
+            "`[RESULT: SKIPPED | <ID> | pending_verifications=<N>]` 退出；"
         )
     )
     parallel_report_note = (
-        f"（并行模式注意：CLI v2.11+ 的 report 默认遇 409 会自动顶掉旧租约，因此并行时请务必带 `--no-replace` 执行 report；"
-        f"若返回 409 already_reporting，说明同研究台另一并行 agy 正持有展示租约，请勿顶掉，直接跳过 report 与续约，"
-        f"照常在当前独立 worktree 目录 {work_dir} 完成证明编写、本地编译、git commit 与 submit 保密直传！"
-        f"不同研究台则可各自正常 report 与续约。）"
+        f"并行务必带 `--no-replace`；若 409 already_reporting 勿顶掉同台租约，跳过 report 直接在 {work_dir} 编写、校验、commit 与 submit。"
         if parallel_mode
         else ""
     )
     snapshot_block = _format_prepared_snapshot_block(prepared_snapshot, work_dir, prechecked_branch)
-    has_snapshot = bool(snapshot_block)
     step1_text = (
-        f"1. 【极速零冷启动：严禁重复 prepare，勿调用 update_steps 浪费轮次】监控器已完成 {first_id} 的 prepare 并将冻结命题与模板内联在文末。{fastpass_note}"
-        f"请直接基于下方快照快速核查是否命中红线（409 task_closed / hard_flag / 无拆解开放猜想 / 超出 CI 算力区间验证 / 缺前置依赖）；"
-        f"若命中红线则顺延列表下一题（无下一题则直接简短说明并退出，绝不报备、绝不写代码）；\n"
-        if has_snapshot
+        f"1. 【零冷启动：严禁重复 prepare，勿调 update_steps】{first_id} 冻结快照已在文末。{fastpass_note}"
+        f"快检红线（409 关闭 / hard_flag / 无拆解开放猜想 / 超算力暴力验证 / 缺前置依赖），命中即顺延或简述退出（绝不报备/写代码）；\n"
+        if snapshot_block
         else (
-            f"1. 【必须先做可行性快检，严禁未评估就 report，勿调用 update_steps 浪费轮次】对 {first_id} 运行 prepare <ID> --problem {problem} 核查冻结命题与依赖。{fastpass_note}"
-            f"如果命中以下任一红线，立刻跳过并顺延列表下一题；若列表全部命中红线，则直接用中文简短说明原因并立刻结束退出（绝不报备、绝不写代码）：\n"
-            f"   - 已关闭（409 task_closed）或带 hard_flag；\n"
-            f"   - 属于无条件开放猜想（强哥德巴赫、Chowla、Morton-Silverman、全维 Merel、Vojta、Bombieri-Lang 等）或无前置拆解的前沿大定理；\n"
-            f"   - 属于超出 Lean 4 / CI 算力与 16 MiB 体积上限的超大暴力验证（例如跨度 > 10^12 的强哥德巴赫偶数区间验证）；\n"
-            f"   - 依赖的前置引理尚未在 origin/main 备齐且难以在 15 分钟内独立自证。\n"
+            f"1. 【先快检再 report，勿调 update_steps】对 {first_id} 跑 `prepare <ID> --problem {problem}` 查红线（409/hard_flag/无拆解开放猜想/超 16MiB 暴力验证/缺前置依赖）；{fastpass_note}"
+            f"全命中红线直接说明退出（绝不报备/写代码）；\n"
         )
     )
     branch_text = (
-        f"监控器已在 {work_dir} 切好专用分支 `{prechecked_branch}`（严禁重复 git fetch/checkout），请直接"
+        f"已在 {work_dir} 切好 `{prechecked_branch}`（禁重复 git fetch/checkout），直接"
         if prechecked_branch
-        else (
-            f"在当前目录 {work_dir} 中直接从 origin/main（{get_git_prewarm_hint()}）切出专用分支"
-            f"（仅当缺少所需前置依赖文件时再执行轻量 `git fetch --no-tags origin main`，严禁执行耗时的全量 `git fetch origin`），"
-        )
+        else f"在 {work_dir} 从 origin/main（{get_git_prewarm_hint()}）切专用分支（缺文件才轻量 `git fetch --no-tags origin main`），"
     )
     return (
-        f"研究台 {problem} 刚刚出现通过预筛的新候选引理：{id_list}。\n"
-        f"请立即在独立工作目录 {work_dir} 中使用官方 CLI {CLI_SCRIPT}（环境变量 GOLDBACH_SITE={site}，所有命令均带上 --problem {problem}）以最高速度完成攻关：\n"
+        f"研究台 {problem} 新候选：{id_list}。\n"
+        f"工作目录：{work_dir} | 官方 CLI：{CLI_SCRIPT}（GOLDBACH_SITE={site}，均带 `--problem {problem}`）。请极速攻关：\n"
         f"{step1_text}"
-        f"2. 确认具备 15 分钟内清晰可行的 Lean 4 证明路径后，运行 report <ID> --problem {problem}{' --no-replace' if parallel_mode else ''} 获取 lease_id，"
-        f"并在实际研究进程存活期间每 60 秒运行 renew-report LEASE_ID --problem {problem}；{pending_skip_note}{parallel_report_note}\n"
-        f"3. {branch_text}"
-        f"编写无 sorry、无新增公理的 Lean 4 证明并优先使用精简 Mathlib 子模块导入加速编译"
-        f"（常用速查：实数用 `Mathlib.Basic.Real.Basic`；Finset 基数/并集/幂集/区间/求和用 `Mathlib.Data.Finset.Card`、`Mathlib.Data.Finset.Union`、`Mathlib.Data.Finset.Powerset`、`Mathlib.Data.Finset.Range`、`Mathlib.Algebra.BigOperators.Group.Finset.Basic`、`Mathlib.Algebra.Order.BigOperators.Group.Finset`；"
-        f"数论分解/算术函数/模算术用 `Mathlib.Data.Nat.Factorization.Basic`、`Mathlib.NumberTheory.ArithmeticFunction.Misc`、`Mathlib.Data.ZMod.Basic`、`Mathlib.Data.Nat.Totient`；"
-        f"线性/多项式策略用 `Mathlib.Tactic.Linarith`、`Mathlib.Tactic.Ring`；非必要勿 `import Mathlib`，也勿使用已废弃的 `Mathlib.Data.Real.Basic`）；\n"
-        f"   【防超时拆分铁律】超过约 80 行的证明必须按子目标（如代数恒等式、`foldr` 展开、分支不等式、对数界）拆成独立顶层 `private lemma`，"
-        f"把纯实数变量（如 `α β γ h : ℝ`）作为普通参数传入以隔离 `Real.log`/`Nat` 上下文与 `set` 展开；"
-        f"严禁把 200+ 行逻辑堆进单个巨型 `theorem`，也勿对 `↔` 目标或重上下文裸跑 `nlinarith`/`linarith`（尽量显式 `linarith [h1, h2]`），避免单次编译冲破 `maxHeartbeats` 拖慢至 60~90s；\n"
-        f"   【极速单命令闭环校验+直传】写完证明文件后，**直接用单条 PowerShell 命令**串联 `python {FAST_CHECK_SCRIPT} <证明文件绝对路径>` 与成功后的 `git add`、`git commit` 及 `submit`"
-        f"（`if ($LASTEXITCODE -eq 0) {{ git add ...; git commit -m \"Prove <ID>\"; python {CLI_SCRIPT} submit --problem {problem} --gap <ID> --model {submit_model} --harness antigravity --harness-version unknown }}`），"
-        f"一步完成静态守卫 + `lean.exe` 内核类型检查 + `#print axioms` 审计 + 零延迟保密直传（无需 `lake build` 或多一轮对话）；\n"
-        f"4. 上传成功后先输出一行状态标记 `[STATUS_WAIT_START | <ID>]`，再在同一提交运行 status --problem {problem} --gap <ID> --wait 查看权威核验裁决"
-        f"（注意：监控程序对 status --wait 最多维持 {wait_min_desc}，期间如检测到新可执行题目且无空闲槽位也会提前结束等待并切题，不影响平台 CI 后台继续核验）；\n"
-        f"5. 严禁在核验 ACCEPTED 前执行 git push 到公开分支或创建 PR！\n"
-        f"6. 最终回复的最后一行请务必用固定格式汇总结果（单行，便于监控台显示），例如：\n"
-        f"   [RESULT: ACCEPTED | <ID> | points=<分>] 或 [RESULT: CLOSED | <ID> | 409 task_closed] "
-        f"或 [RESULT: SUPERSEDED | <ID>] 或 [RESULT: REJECTED | <ID> | <原因>] 或 [RESULT: SKIPPED | <ID> | <原因>]"
+        f"2. 确认可行后运行 `report <ID> --problem {problem}{' --no-replace' if parallel_mode else ''}` 获取 lease_id，每 60s `renew-report`；{pending_skip_note}{parallel_report_note}\n"
+        f"3. {branch_text}编写无 sorry、无新增公理的 Lean 4 证明（目标 `.lean` 尚未创建前勿先 `read_file`，直接 `write_file`），优先精简 Mathlib 导入"
+        f"（速查：`Mathlib.Basic.Real.Basic`、`Mathlib.Data.Finset.Card/Union/Powerset/Range`、`Mathlib.Algebra.BigOperators.Group.Finset.Basic`、`Mathlib.Algebra.Order.BigOperators.Group.Finset`、"
+        f"`Mathlib.Data.Nat.Factorization.Basic`、`Mathlib.NumberTheory.ArithmeticFunction.Misc`、`Mathlib.Data.ZMod.Basic`、`Mathlib.Data.Nat.Totient`、`Mathlib.Tactic.Linarith/Ring`；"
+        f"非必要勿 `import Mathlib`，勿用已废弃的 `Mathlib.Data.Real.Basic`）；\n"
+        f"{grh_guidance_block}"
+        f"   【防超时拆分+批量修错】超 ~80 行证明须按子目标拆为顶层 `private lemma`（纯实数参数与 `Real.log`/`Nat` 隔离，少用裸 `nlinarith`/`linarith`，尽量 `linarith [h1, h2]`）；"
+        f"编译报错时先通读全部报错，**一次性定位并批量修复所有同类/多处错误后再编译**，避免改一行等一次编译的无效往返；\n"
+        f"   【单命令校验+直传】写完后用**单条 PowerShell 命令**串联 `python {FAST_CHECK_SCRIPT} <证明文件绝对路径>` 与成功后的提交直传："
+        f"`if ($LASTEXITCODE -eq 0) {{ git add ...; git commit -m \"Prove <ID>\"; python {CLI_SCRIPT} submit --problem {problem} --gap <ID> --model {submit_model} --harness antigravity --harness-version unknown }}`（无需 `lake build`）；\n"
+        f"4. 直传后先输出 `[STATUS_WAIT_START | <ID>]`，再在同一提交跑 `status --problem {problem} --gap <ID> --wait`（最多等 {wait_min_desc}，新题或排队时监控器可提前移交后台核验）；\n"
+        f"5. 严禁在 ACCEPTED 前 `git push` 或开 PR！\n"
+        f"6. 末行固定格式：[RESULT: ACCEPTED | <ID> | points=<分>] / [RESULT: CLOSED | <ID> | 409 task_closed] / [RESULT: SUPERSEDED | <ID>] / [RESULT: REJECTED | <ID> | <原因>] / [RESULT: SKIPPED | <ID> | <原因>]"
         f"{snapshot_block}"
     )
 
@@ -3187,11 +4784,6 @@ def format_quota_summary_from_structured(quota_data: dict[str, Any] | None, agy_
     return f"{label}({', '.join(parts)})" if label else ", ".join(parts)
 
 
-def parse_agy_quota_output(raw_text: str, agy_model: str = "") -> str:
-    """解析 `agy usage --json`（或纯文本回退）输出，返回简洁剩余额度摘要；失败返回空串。"""
-    return format_quota_summary_from_structured(parse_agy_quota_structured(raw_text), agy_model=agy_model)
-
-
 def fetch_agy_quota_structured(agy_bin: str, *, timeout: int = 18) -> dict[str, Any]:
     """轻量调用 `agy usage --json` 查询双模型组结构化剩余额度；失败时容错返回 available=False。"""
     ts_str, ts_num = now_str(), time.time()
@@ -3210,11 +4802,6 @@ def fetch_agy_quota_structured(agy_bin: str, *, timeout: int = 18) -> dict[str, 
         return parsed
     except Exception as exc:
         return {"available": False, "updated_at": ts_str, "updated_ts": ts_num, "groups": {}, "error": str(exc)[:160]}
-
-
-def fetch_agy_quota_summary(agy_bin: str, agy_model: str = "", *, timeout: int = 18) -> str:
-    """轻量调用 `agy usage --json` 查询当前账号剩余额度；超时或异常时静默返回空串。"""
-    return format_quota_summary_from_structured(fetch_agy_quota_structured(agy_bin, timeout=timeout), agy_model=agy_model)
 
 
 def _infer_model_group(base_id: str) -> str:
@@ -3724,6 +5311,8 @@ def summarize_agy_outcome(
     *,
     outcome_meta: dict[str, Any] | None = None,
     wait_timeout_seconds: int = DEFAULT_WAIT_TIMEOUT_SECONDS,
+    print_timeout_minutes: int = 25,
+    timeout_tier_label: str = "",
 ) -> tuple[str, str]:
     """解析 agy 最终完成状态，返回 (简短状态标签, 一行中文说明)。"""
     meta = outcome_meta or {}
@@ -3791,8 +5380,10 @@ def summarize_agy_outcome(
     if "no output produced" in low or "permission" in low:
         return "PERM_DENIED", f"权限/无头执行受阻（exit={rc}，耗时 {elapsed_s:.0f}s） | {summary}"
     if rc != 0:
-        if "timeout" in low or "timed out" in low or elapsed_s >= 1490:
-            return "TIMEOUT", f"执行超时中止（exit={rc}，耗时 {elapsed_s:.0f}s） | {summary}"
+        timeout_threshold = max(60, int(print_timeout_minutes) * 60 - 10)
+        if "timeout" in low or "timed out" in low or elapsed_s >= timeout_threshold:
+            tier_part = f"（{print_timeout_minutes}m·{timeout_tier_label}）" if timeout_tier_label else f"（{print_timeout_minutes}m）"
+            return "TIMEOUT", f"达到分级超时上限{tier_part}自动止损（exit={rc}，耗时 {elapsed_s:.0f}s） | {summary}"
         return "ERROR", f"异常退出（exit={rc}，耗时 {elapsed_s:.0f}s） | {summary}"
     if not log_text.strip():
         return "EMPTY", f"无日志输出（exit={rc}，耗时 {elapsed_s:.0f}s）"
@@ -3839,8 +5430,14 @@ def launch_agy_worker(
     submit_model: str = "gemini-4-neon",
     fastpass_difficulty_tag: str = "",
     allow_pending: bool = False,
+    allow_zero_expected_points: bool = False,
+    min_expected_points: int = 0,
+    enforce_points_gate: bool = True,
     prepared_snapshot: dict[str, Any] | None = None,
     candidate_points: int | None = None,
+    expected_points: int | None = None,
+    raw_points: int | None = None,
+    multiplier: float | None = None,
     preferred_slot: int | None = None,
     on_slot_released: Callable[[int, str], None] | None = None,
     on_task_finished: Callable[[dict[str, Any]], None] | None = None,
@@ -3876,6 +5473,42 @@ def launch_agy_worker(
         t_start = time.monotonic()
         try:
             started_wall_ts = time.time()
+            # Python 层 0-token 前置熔断：拉起 agy 子进程前复核 v3 show（命中 18s 缓存零开销）
+            pre_v3 = fetch_v3_task_preview(lead_id, site)
+            eff_exp_pts = expected_points
+            eff_raw_pts = raw_points if isinstance(raw_points, int) else candidate_points
+            eff_mult = multiplier
+            if isinstance(pre_v3, dict):
+                if pre_v3.get("expected_points") is not None:
+                    eff_exp_pts = pre_v3.get("expected_points")
+                if pre_v3.get("raw_points") is not None:
+                    eff_raw_pts = pre_v3.get("raw_points")
+                if pre_v3.get("multiplier") is not None:
+                    eff_mult = pre_v3.get("multiplier")
+                st_v3 = str(pre_v3.get("status") or "").strip().lower()
+                if pre_v3.get("proved") is True or st_v3 in _CLOSED_TASK_STATUSES:
+                    log(f"[前置熔断] [{problem}] {lead_id} 已关闭或已通过（status={st_v3 or 'proved'}），已 0-token 拦截免启动模型")
+                    finish_summary = (f" [槽位 #{slot_idx}]" if parallel_mode else "", "CLOSED", f"派发前 0-token 检测到已关闭（status={st_v3 or 'proved'}）", "", time.monotonic() - t_start, eff_exp_pts if isinstance(eff_exp_pts, int) else candidate_points)
+                    return
+                if not allow_pending:
+                    pv_v3 = _safe_int_val(pre_v3.get("pending_verifications"))
+                    if pv_v3 is not None and pv_v3 > 0:
+                        log(f"[前置熔断] [{problem}] {lead_id} 已有 {pv_v3} 份待核验，已 0-token 拦截免启动模型")
+                        finish_summary = (f" [槽位 #{slot_idx}]" if parallel_mode else "", "SKIPPED", f"派发前 0-token 拦截：已有 {pv_v3} 份待核验", "", time.monotonic() - t_start, eff_exp_pts if isinstance(eff_exp_pts, int) else candidate_points)
+                        return
+                if enforce_points_gate:
+                    ok_gate, gate_reason = evaluate_expected_points_gate(
+                        eff_exp_pts,
+                        eff_raw_pts,
+                        eff_mult,
+                        allow_zero_expected_points=allow_zero_expected_points,
+                        min_expected_points=min_expected_points,
+                    )
+                    if not ok_gate:
+                        log(f"[前置熔断] [{problem}] {lead_id} {gate_reason}，已 0-token 拦截免启动模型")
+                        finish_summary = (f" [槽位 #{slot_idx}]" if parallel_mode else "", "SKIPPED", f"派发前 0-token 拦截：{gate_reason}", "", time.monotonic() - t_start, eff_exp_pts if isinstance(eff_exp_pts, int) else candidate_points)
+                        return
+
             if parallel_mode:
                 prechecked_branch = f"proof/{lead_id}"
                 work_dir = prepare_slot_worktree(slot_idx, branch_name=prechecked_branch)
@@ -3890,17 +5523,27 @@ def launch_agy_worker(
                 agy_effort=agy_effort,
                 fastpass_tag=fastpass_difficulty_tag,
                 started_mono=t_start,
-                candidate_points=candidate_points,
+                candidate_points=eff_exp_pts if isinstance(eff_exp_pts, int) else candidate_points,
+                expected_points=eff_exp_pts,
+                raw_points=eff_raw_pts,
+                multiplier=eff_mult,
             )
+            grh_info = assess_grh_applicability(
+                {"id": lead_id, "problem": problem, "fastpass_difficulty_tag": fastpass_difficulty_tag},
+                prepared_snapshot,
+            )
+            timeout_min, timeout_tier = resolve_task_print_timeout_minutes(fastpass_difficulty_tag, grh_info)
             prompt = build_attack_prompt(
                 task_ids, problem, site, work_dir=work_dir, parallel_mode=parallel_mode,
                 wait_timeout_seconds=wait_timeout_seconds, submit_model=submit_model,
                 fastpass_difficulty_tag=fastpass_difficulty_tag, allow_pending=allow_pending,
                 prepared_snapshot=prepared_snapshot, prechecked_branch=prechecked_branch,
+                grh_assessment=grh_info,
             )
             slot_desc = f" [槽位 #{slot_idx} | {work_dir.name}]" if parallel_mode else ""
             fast_desc = f" [{fastpass_difficulty_tag}直通]" if fastpass_difficulty_tag else ""
-            log(f"启动 agy 自动攻关{slot_desc}{fast_desc} [{problem}] {lead_id} (model={format_agy_model_label(agy_model, agy_effort)})，日志输出至: {log_file}")
+            grh_desc = " [GRH可用]" if (grh_info.get("grh_applicable") and grh_info.get("grh_prebuilt_ready")) else ""
+            log(f"启动 agy 自动攻关{slot_desc}{fast_desc}{grh_desc} [{problem}] {lead_id} (model={format_agy_model_label(agy_model, agy_effort)}, timeout={timeout_min}m/{timeout_tier})，日志输出至: {log_file}")
 
             def _on_stream_status_wait(gid: str) -> None:
                 receipt = find_uploaded_submission_receipt(work_dir, set(task_ids), started_wall_ts)
@@ -3928,11 +5571,11 @@ def launch_agy_worker(
             agy_cmd = [agy_bin, "--model", agy_model]
             if agy_effort:
                 agy_cmd.extend(["--effort", agy_effort])
-            agy_cmd.extend(["--dangerously-skip-permissions", "--output-format", "stream-json", "--print-timeout", "25m", "-p", prompt])
+            agy_cmd.extend(["--dangerously-skip-permissions", "--output-format", "stream-json", "--print-timeout", f"{timeout_min}m", "-p", prompt])
 
             with log_file.open("w", encoding="utf-8") as fh:
                 proc = subprocess.Popen(
-                    agy_cmd, cwd=str(SCRIPT_DIR), env=build_cli_env(site),
+                    agy_cmd, cwd=str(SCRIPT_DIR), env=build_cli_env(site, work_dir=work_dir),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace", bufsize=1,
@@ -3954,6 +5597,7 @@ def launch_agy_worker(
             status_tag, detail = summarize_agy_outcome(
                 problem, task_ids, rc, log_file, site, elapsed_s, work_dir=work_dir,
                 outcome_meta=outcome_meta, wait_timeout_seconds=wait_timeout_seconds,
+                print_timeout_minutes=timeout_min, timeout_tier_label=timeout_tier,
             )
             # 结算分值优先级：终态平台实得分 -> 槽位已校准锁定分 -> 终态收据查询 -> 列表预估分
             final_pts = _extract_points_from_detail(detail, None)
@@ -4115,7 +5759,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--problem", default=None, help="（兼容旧参数）若指定则仅监控该单个研究台（也支持逗号分隔）")
     parser.add_argument("--mode", choices=("catalogue", "tasks"), default="catalogue", help="catalogue=官方推荐的缓存清单增量监控（可捕获全部新题）；tasks=直接拉取 tasks --compact")
     parser.add_argument("--limit", type=int, default=100, help="tasks 模式下的 --limit 参数，默认 100")
-    parser.add_argument("--interval", type=int, default=60, help="轮询间隔（秒），默认 60")
+    parser.add_argument("--interval", type=int, default=60, help="轮询间隔（秒，最低 10），默认 60")
     parser.add_argument("--max-points", type=int, default=450, help="筛选候选的实时积分上限（catalogue/tasks 均生效），默认 450")
     parser.add_argument("--workers", type=int, default=6, help="并发拉取研究台的线程数，默认 6")
     parser.add_argument("--parallel", action="store_true", help="显式开启多 agy 并行攻关模式（默认不开启；开启后为每个并行槽位自动创建独立 git worktree 避免分支冲突）")
@@ -4134,6 +5778,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--allow-research", action="store_true", help="预筛时放行标注为研究级/前沿难题的题目")
     parser.add_argument("--allow-target", action="store_true", help="预筛时放行 role=target 的终极总目标")
     parser.add_argument("--allow-pending", action="store_true", help="允许攻关已有 pending_verifications > 0 的题目（默认严格跳过并熔断）")
+    parser.add_argument("--allow-zero-expected-points", action="store_true", help="允许放行折算后预期实得 0 分的题目（默认 0-token 跳过）")
+    parser.add_argument("--min-expected-points", type=int, default=0, help="最低预期实得分门槛（默认 0 表示不设额外高门槛）")
     parser.add_argument("--notify-only", action="store_true", help="即使检测到 agy 也仅复制剪贴板并弹窗提醒")
     parser.add_argument("--no-popup", action="store_true", help="禁用 Windows 弹窗（仅提示音+日志+剪贴板）")
     parser.add_argument("--once", action="store_true", help="仅执行一轮检测后退出（用于初始化基线或测试）")
@@ -4149,6 +5795,26 @@ def poll_all_problems(
 ) -> tuple[dict[str, tuple[set[str], list[dict[str, Any]], set[str] | None]], dict[str, str]]:
     results: dict[str, tuple[set[str], list[dict[str, Any]], set[str] | None]] = {}
     errors: dict[str, str] = {}
+    # catalogue 直连模式下复用单条 HTTPS Keep-Alive 长连接按序快速扫完，遇首个 429 立即中止本轮余下台避免连续撞墙
+    if args.mode == "catalogue" and _CATALOGUE_FAST_CLIENT.can_use_direct(args.site):
+        for prob in problems:
+            try:
+                results[prob] = fetch_poll_snapshot(
+                    args.mode,
+                    prob,
+                    args.limit,
+                    args.max_points,
+                    args.include_conjectures,
+                    args.site,
+                    allow_pending=bool(getattr(args, "allow_pending", False)),
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+                errors[prob] = err_msg
+                if "429" in err_msg:
+                    break
+        return results, errors
+
     with ThreadPoolExecutor(max_workers=max(1, min(args.workers, len(problems)))) as pool:
         fut_map = {
             pool.submit(
@@ -4196,6 +5862,8 @@ def default_engine_config() -> dict[str, Any]:
         "allow_research": False,
         "allow_target": False,
         "allow_pending": False,
+        "allow_zero_expected_points": False,
+        "min_expected_points": 0,
         "notify_only": False,
         "no_popup": False,
     }
@@ -4207,7 +5875,7 @@ def config_from_cli_args(args: argparse.Namespace) -> dict[str, Any]:
         "problems": parse_problems(args),
         "mode": args.mode,
         "limit": args.limit,
-        "interval": max(60, int(args.interval)),
+        "interval": max(10, int(args.interval)),
         "max_points": int(args.max_points),
         "workers": max(1, int(args.workers)),
         "parallel": bool(args.parallel),
@@ -4226,6 +5894,8 @@ def config_from_cli_args(args: argparse.Namespace) -> dict[str, Any]:
         "allow_research": bool(args.allow_research),
         "allow_target": bool(args.allow_target),
         "allow_pending": bool(args.allow_pending),
+        "allow_zero_expected_points": bool(getattr(args, "allow_zero_expected_points", False)),
+        "min_expected_points": max(0, int(getattr(args, "min_expected_points", 0) or 0)),
         "notify_only": bool(args.notify_only),
         "no_popup": bool(args.no_popup),
     })
@@ -4297,8 +5967,10 @@ def validate_config_patch(
         elif k == "limit":
             merged[k] = _parse_int_range(k, v, 1, 500)
         elif k == "interval":
-            merged[k] = _parse_int_range(k, v, 60, 86400)
+            merged[k] = _parse_int_range(k, v, 10, 86400)
         elif k == "max_points":
+            merged[k] = _parse_int_range(k, v, 0, 100000)
+        elif k == "min_expected_points":
             merged[k] = _parse_int_range(k, v, 0, 100000)
         elif k == "workers":
             merged[k] = _parse_int_range(k, v, 1, 16)
@@ -4567,6 +6239,7 @@ class MonitorEngine:
         self._scanning = False
         self._next_scan_mono: float | None = None
         self._manual_scan_requested = False
+        self._desk_rotate_cursor: int = 0
 
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
@@ -4627,6 +6300,11 @@ class MonitorEngine:
         self._models: dict[str, Any] = build_fallback_models_catalog()
         self._update_lock = threading.Lock()
         self._update_applying = False
+        self._github_lock = threading.Lock()
+        self._github_state: dict[str, Any] = default_github_state_dict()
+        self._github_login_flow: dict[str, Any] = default_github_login_flow_dict()
+        self._github_login_proc: subprocess.Popen[str] | None = None
+        self._github_login_thread: threading.Thread | None = None
         self._update_info: dict[str, Any] = {
             "ok": False,
             "checked": False,
@@ -4791,6 +6469,7 @@ class MonitorEngine:
         if tag == "ACCEPTED":
             fts = record.get("finished_ts")
             self._record_accept_timestamp(float(fts) if isinstance(fts, (int, float)) else time.time())
+            self.refresh_user_tier_profile_async(force=True)
         self.events.publish("history", {"record": record, "stats": stats_copy})
 
     def _persist_rate_state_locked(self) -> None:
@@ -4980,6 +6659,8 @@ class MonitorEngine:
             agy_effort=mcfg["agy_effort"],
             submit_model=mcfg["submit_model"],
             allow_pending=bool(cfg["allow_pending"]),
+            allow_zero_expected_points=bool(cfg.get("allow_zero_expected_points", False)),
+            min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
             on_task_finished=self._record_task_finished,
             on_quota_updated=self._update_quota_cache,
             on_rate_limited=self.enqueue_resubmit_task,
@@ -5615,6 +7296,15 @@ class MonitorEngine:
                         continue
                     if not allow_pending:
                         pv = _extract_pending_verifications(meta)
+                        if pv is None:
+                            # 平台列表接口通常不返回 pending_verifications，对少量在途活跃槽位补查 18s 缓存的 v3 show 实时待核验份数
+                            v3_live = fetch_v3_task_preview(tid, site)
+                            if isinstance(v3_live, dict):
+                                v3_st = str(v3_live.get("status") or "").strip().lower()
+                                if v3_live.get("proved") is True or v3_st in _CLOSED_TASK_STATUSES:
+                                    abort_targets[slot_idx] = (prob, tid, "CLOSED", f"题目已通过或关闭（status={v3_st or 'proved'}）")
+                                    continue
+                                pv = _safe_int_val(v3_live.get("pending_verifications"))
                         if pv is not None and pv > 0 and not self._is_submitted_by_self(meta, self_ids):
                             abort_targets[slot_idx] = (prob, tid, "PREEMPTED", f"已被他人抢先提交（pending={pv}）")
                             continue
@@ -6166,6 +7856,8 @@ class MonitorEngine:
                 allow_pending=bool(cfg["allow_pending"]),
                 max_points=int(cfg["max_points"]),
                 live_points=item.get("points") if isinstance(item.get("points"), int) else None,
+                allow_zero_expected_points=bool(cfg.get("allow_zero_expected_points", False)),
+                min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
             )
             if not ok:
                 log(f"[接力跳过] [{prob}] {tid} | 原因: {reason}")
@@ -6173,6 +7865,9 @@ class MonitorEngine:
             snap = _build_prepare_snapshot(gap) if isinstance(gap, dict) else item.get("prepare_snapshot")
             fp_tag = (match_exact_fastpass_difficulty_tag(gap) or "") if isinstance(gap, dict) else str(item.get("fastpass_difficulty_tag") or "")
             pts = item.get("points") if isinstance(item.get("points"), int) else (gap.get("points_base") if isinstance(gap, dict) and isinstance(gap.get("points_base"), int) else None)
+            exp_pts = gap.get("_expected_points") if isinstance(gap, dict) and isinstance(gap.get("_expected_points"), int) else (item.get("expected_points") if isinstance(item.get("expected_points"), int) else None)
+            raw_pts = gap.get("_raw_points") if isinstance(gap, dict) and isinstance(gap.get("_raw_points"), int) else (item.get("raw_points") if isinstance(item.get("raw_points"), int) else pts)
+            mult = gap.get("_multiplier") if isinstance(gap, dict) and isinstance(gap.get("_multiplier"), (int, float)) else (item.get("multiplier") if isinstance(item.get("multiplier"), (int, float)) else None)
             with self._dispatch_lock:
                 if (
                     self._new_dispatch_active > 0
@@ -6206,6 +7901,9 @@ class MonitorEngine:
                     fastpass_difficulty_tag=fp_tag,
                     prepared_snapshot=snap,
                     candidate_points=pts,
+                    expected_points=exp_pts,
+                    raw_points=raw_pts,
+                    multiplier=mult,
                     on_slot_released=self._on_slot_released,
                     **self._common_worker_kw(cfg, mcfg),
                 ):
@@ -6289,8 +7987,10 @@ class MonitorEngine:
         for c in passed[:8]:
             summary = (c.get("plain_zh") or "").replace("\n", " ")[:90]
             fp_label = str(c.get("fastpass_difficulty_tag") or "")
+            grh_meta = c.get("grh_assessment") if isinstance(c.get("grh_assessment"), dict) else {}
+            grh_label = " [GRH可用]" if (grh_meta.get("grh_applicable") and grh_meta.get("grh_prebuilt_ready")) else ""
             log(
-                f"  - [{prob}] {c['id']}{f' [{fp_label}直通]' if fp_label else ''} "
+                f"  - [{prob}] {c['id']}{f' [{fp_label}直通]' if fp_label else ''}{grh_label} "
                 f"(pts={c.get('points')}, role={c.get('role')}, rep={c.get('reported_users')}, pend={c.get('pending_verifications')})"
                 + (f" | {summary}" if summary else "")
             )
@@ -6323,6 +8023,9 @@ class MonitorEngine:
                                 fastpass_difficulty_tag=fp_map.get(tid, ""),
                                 prepared_snapshot=snap_map.get(tid),
                                 candidate_points=pts_map.get(tid),
+                                expected_points=c.get("expected_points") if isinstance(c.get("expected_points"), int) else None,
+                                raw_points=c.get("raw_points") if isinstance(c.get("raw_points"), int) else pts_map.get(tid),
+                                multiplier=c.get("multiplier") if isinstance(c.get("multiplier"), (int, float)) else None,
                                 on_slot_released=self._on_slot_released,
                                 **common_kw,
                             )
@@ -6419,11 +8122,96 @@ class MonitorEngine:
                     f"研究台 [{prob}] 新候选引理：\n" + "\n".join(f"• {tid}" for tid in new_ids[:6]) + "\n\n抢题指令已自动复制到剪贴板，可直接粘贴给 Agent 开干！",
                 )
 
+    def _select_desks_for_scan_round(
+        self,
+        problems: list[str],
+        mode: str,
+        interval_seconds: int = 60,
+    ) -> tuple[list[str], bool, float]:
+        """按平台稳态限流（20 req/min、突发桶 10，客户端按 18 req/min & 桶 9 留余量）自适应计算本轮扫描研究台。
+
+        返回 (本轮扫描研究台列表, 是否启用轮转分片, 若处于429冷却时的剩余冷却秒数)。
+        - interval=10s -> 3台/轮；interval=15s -> 4台/轮；interval=20s -> 6台/轮；interval>=30s -> 最多9台/轮。
+        - 高频核心台与当前活跃/排队台每轮必扫，冷门台按游标平滑轮转全覆盖，保证长期挂机零 429。
+        """
+        if mode != "catalogue":
+            return list(problems), False, 0.0
+
+        avail_tokens, cooldown_rem = _CATALOGUE_FAST_CLIENT.available_tokens()
+        if cooldown_rem > 0.0:
+            return [], True, cooldown_rem
+
+        steady_limit = max(1, min(CATALOGUE_SAFE_BATCH_LIMIT, int(max(10, int(interval_seconds)) * CATALOGUE_RATE_PER_SECOND)))
+        # 若刚经历高频点击或启动，同时受当前实际令牌余量约束
+        token_cap = max(1, int(avail_tokens + 1e-6)) if avail_tokens >= 1.0 else 0
+        if token_cap <= 0:
+            return [], True, max(1.0, (1.0 - avail_tokens) / CATALOGUE_RATE_PER_SECOND)
+
+        with self._seen_lock:
+            uninitialized = [p for p in problems if p not in self._seen_by_problem]
+        if uninitialized:
+            # 首次建立基线时可用完当前突发桶（最多 9 台），加快建基线且不撞 429
+            init_limit = min(len(problems), CATALOGUE_SAFE_BATCH_LIMIT, token_cap)
+            picked = uninitialized[:init_limit]
+            if len(picked) < init_limit:
+                for p in problems:
+                    if p not in picked:
+                        picked.append(p)
+                        if len(picked) >= init_limit:
+                            break
+            return picked, len(picked) < len(problems), 0.0
+
+        limit = min(steady_limit, token_cap)
+        if len(problems) <= limit:
+            return list(problems), False, 0.0
+
+        # 收集当前有活跃槽位或排队题的研究台，确保它们每轮必扫
+        busy_desks: set[str] = set()
+        for s in self.guard.get_slots_snapshot(self.get_wait_timeout()):
+            if s.get("problem") and s.get("state") in ("working", "status_waiting"):
+                busy_desks.add(str(s["problem"]))
+        with self._overflow_lock:
+            for item in self._overflow_queue:
+                if item.get("problem"):
+                    busy_desks.add(str(item["problem"]))
+
+        # 保证每轮至少留出 1~2 个名额给冷门台轮转，避免冷门台饿死
+        reserve_cold = 2 if limit >= 5 else (1 if limit >= 2 else 0)
+        core_cap = max(1, limit - reserve_cold)
+        core: list[str] = []
+        for p in problems:
+            if p in busy_desks and p not in core and len(core) < core_cap:
+                core.append(p)
+        for hot in _HOT_CATALOGUE_DESKS:
+            if hot in problems and hot not in core and len(core) < core_cap:
+                core.append(hot)
+        for p in problems:
+            if p not in core and len(core) < core_cap:
+                core.append(p)
+
+        cold = [p for p in problems if p not in core]
+        need_cold = min(len(cold), limit - len(core))
+        rotated: list[str] = []
+        if cold and need_cold > 0:
+            start = self._desk_rotate_cursor % len(cold)
+            for i in range(need_cold):
+                rotated.append(cold[(start + i) % len(cold)])
+            self._desk_rotate_cursor = (start + need_cold) % len(cold)
+
+        picked_set = set(core) | set(rotated)
+        return [p for p in problems if p in picked_set], True, 0.0
+
     def run_single_scan(self) -> dict[str, Any]:
         """执行一轮全研究台并发扫描、增量更新基线、预筛并分发通过的新候选。"""
         cfg = self.get_config()
         ns = self._cfg_namespace(cfg)
         problems: list[str] = list(cfg["problems"])
+        round_problems, is_rotated, cooldown_rem = self._select_desks_for_scan_round(
+            problems, cfg["mode"], int(cfg.get("interval") or 60)
+        )
+        if not round_problems:
+            log(f"[限流保护] /api/catalogue-status 配额恢复中（剩余 {cooldown_rem:.1f}s），本轮已跳过防撞 429。")
+            return dict(self._last_scan)
         with self._status_lock:
             self._scanning = True
         self.events.publish("scan", {"scanning": True, "started_at": now_str()})
@@ -6431,7 +8219,7 @@ class MonitorEngine:
         t0 = time.monotonic()
         scan_summary: dict[str, Any] = {}
         try:
-            results, errors = poll_all_problems(problems, ns)
+            results, errors = poll_all_problems(round_problems, ns)
             elapsed = time.monotonic() - t0
             scan_ts = now_str()
             for prob, err in errors.items():
@@ -6444,7 +8232,7 @@ class MonitorEngine:
             initialized: list[str] = []
             triggered_count = prefilter_skipped_total = new_non_candidate_total = 0
 
-            for prob in problems:
+            for prob in round_problems:
                 if prob not in results:
                     continue
                 all_ids, candidates, proved_ids = results[prob]
@@ -6503,8 +8291,9 @@ class MonitorEngine:
             elif triggered_count == 0:
                 with self._seen_lock:
                     total_seen = sum(len(v) for v in self._seen_by_problem.values())
+                rot_hint = f"，共启用 {len(problems)} 台·防429轮转错峰" if is_rotated else ""
                 log(
-                    f"本轮扫描 {len(results)}/{len(problems)} 个研究台完成（耗时 {elapsed:.1f}s）："
+                    f"本轮扫描 {len(results)}/{len(round_problems)} 个研究台完成（耗时 {elapsed:.1f}s{rot_hint}）："
                     f"无有效新候选（累计基线 {total_seen} 题，预筛跳过 {prefilter_skipped_total} 题，新增非候选 {new_non_candidate_total} 题）。"
                 )
 
@@ -6611,6 +8400,7 @@ class MonitorEngine:
         if fetch_initial_quota and self.agy_bin:
             threading.Thread(target=self.refresh_quota, daemon=True, name="standby-quota-fetch").start()
         threading.Thread(target=self.check_for_updates, kwargs={"force": False}, daemon=True, name="standby-update-check").start()
+        threading.Thread(target=self.refresh_github_status, daemon=True, name="standby-github-status").start()
         log("[控制台] 监控引擎已就绪待命（未自动轮询，点击「开始轮询」后将立即执行首轮扫描）。")
         self.events.publish("state", {"status": self.status, "prewarm": get_prewarm_status()})
         return {"ok": True, "status": self.status, "message": "已进入待命状态"}
@@ -6655,6 +8445,10 @@ class MonitorEngine:
             upd_checked = bool(self._update_info.get("checked"))
         if not upd_checked:
             threading.Thread(target=self.check_for_updates, kwargs={"force": False}, daemon=True, name="init-update-check").start()
+        with self._github_lock:
+            gh_checked = bool(self._github_state.get("updated_at"))
+        if not gh_checked:
+            threading.Thread(target=self.refresh_github_status, daemon=True, name="init-github-status").start()
 
         self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True, name="monitor-poll-loop")
         self._poll_thread.start()
@@ -6715,6 +8509,7 @@ class MonitorEngine:
         self._stop_event.set()
         self._wake_event.set()
         self._watchdog_stop.set()
+        self.cancel_github_login(silent=True)
         self.guard.terminate_active()
         if self._poll_thread is not None and self._poll_thread.is_alive() and threading.current_thread() is not self._poll_thread:
             self._poll_thread.join(timeout=3.0)
@@ -6814,6 +8609,416 @@ class MonitorEngine:
             s for s in slots
             if str(s.get("phase") or "") in ("working", "status_waiting", "terminating", "external")
         ]
+
+    # ---------- GitHub 账号管理与全链路同步 ----------
+
+    def get_github_snapshot(self) -> dict[str, Any]:
+        """返回严格脱敏的 GitHub 账号、全研究台总分档位与 Device Flow 登录进度快照（绝不含任何 Token）。"""
+        cached_tier = get_cached_user_tier_profile()
+        with self._github_lock:
+            snap = dict(self._github_state)
+            snap["accounts"] = [dict(a) for a in (self._github_state.get("accounts") or [])]
+            snap["login_flow"] = dict(self._github_login_flow)
+            if snap.get("logged_in"):
+                st_tier = snap.get("tier_profile") if isinstance(snap.get("tier_profile"), dict) else {}
+                if cached_tier.get("available"):
+                    snap["tier_profile"] = dict(cached_tier)
+                elif st_tier.get("available"):
+                    snap["tier_profile"] = dict(st_tier)
+                else:
+                    snap["tier_profile"] = default_tier_profile_dict()
+            else:
+                snap["tier_profile"] = default_tier_profile_dict()
+        return snap
+
+    def _publish_github_state(self) -> dict[str, Any]:
+        snap = self.get_github_snapshot()
+        self.events.publish("state", {"github": snap})
+        return snap
+
+    def refresh_user_tier_profile(self, *, force: bool = False) -> dict[str, Any]:
+        """只读拉取当前登录账号的全研究台个人总分与档位，合并进 github 状态并广播 SSE。"""
+        with self._github_lock:
+            logged_in = bool(self._github_state.get("logged_in"))
+            login = str(self._github_state.get("login") or "")
+        if not logged_in or not login:
+            reset_cached_user_tier_profile()
+            with self._github_lock:
+                self._github_state["tier_profile"] = default_tier_profile_dict()
+            return default_tier_profile_dict()
+        site = str(self.get_config().get("site") or DEFAULT_SITE)
+        tp = fetch_user_tier_profile(site, login=login, force=force)
+        with self._github_lock:
+            self._github_state["tier_profile"] = dict(tp)
+        self._publish_github_state()
+        return tp
+
+    def refresh_user_tier_profile_async(self, *, force: bool = False) -> None:
+        threading.Thread(
+            target=self.refresh_user_tier_profile,
+            kwargs={"force": force},
+            daemon=True,
+            name="tier-profile-refresh",
+        ).start()
+
+    def _check_busy_slots_for_account_change(self, action_label: str = "切换账号") -> dict[str, Any] | None:
+        """防撞车守卫：存在任何 working / status_waiting / terminating / external 活跃槽位时拦截切号或退出。"""
+        busy = self.has_busy_slots_for_update()
+        if not busy:
+            return None
+        busy_desc = "、".join(f"槽位 #{s.get('slot')}" for s in busy)
+        return {
+            "ok": False,
+            "busy": True,
+            "error": f"当前仍有槽位在攻关/核验中（{busy_desc}），请等待空闲或释放后再{action_label}。",
+            "github": self.get_github_snapshot(),
+        }
+
+    def refresh_github_status(self, *, auth_store_path: Path | None = None, refresh_tier: bool = True) -> dict[str, Any]:
+        """静默刷新当前 GitHub 账号状态并第一时间推送 SSE；档位与总分异步刷新避免阻塞顶栏头像显示。"""
+        info = fetch_github_account_status(auth_store_path=auth_store_path)
+        if not info.get("logged_in"):
+            reset_cached_user_tier_profile()
+            info["tier_profile"] = default_tier_profile_dict()
+        else:
+            info["tier_profile"] = get_cached_user_tier_profile()
+        with self._github_lock:
+            self._github_state = info
+        snap = self._publish_github_state()
+        if info.get("logged_in") and refresh_tier:
+            self.refresh_user_tier_profile_async(force=True)
+        return snap
+
+    def sync_github_account(
+        self,
+        *,
+        work_dir: Path = WORK_DIR,
+        worktrees_dir: Path = WORKTREES_DIR,
+        auth_store_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """将当前已登录 GitHub 账号全链路同步至 gh setup-git、goldbach-proofs-cli 通行证与仓库 Git 署名，并刷新档位总分。"""
+        busy_dirs = {
+            Path(str(s.get("work_dir")))
+            for s in self.has_busy_slots_for_update()
+            if s.get("work_dir")
+        }
+        reset_cached_user_tier_profile()
+        res = sync_github_account_to_worker(
+            work_dir=work_dir,
+            worktrees_dir=worktrees_dir,
+            auth_store_path=auth_store_path,
+            active_slot_dirs=busy_dirs,
+        )
+        if isinstance(res.get("account"), dict):
+            acc = dict(res["account"])
+            if acc.get("logged_in"):
+                site = str(self.get_config().get("site") or DEFAULT_SITE)
+                acc["tier_profile"] = fetch_user_tier_profile(site, login=str(acc.get("login") or ""), force=True)
+            else:
+                acc["tier_profile"] = default_tier_profile_dict()
+            with self._github_lock:
+                self._github_state = acc
+        snap = self._publish_github_state()
+        if res.get("ok"):
+            login = snap.get("login") or ""
+            sync_note = "做题程序认证已就绪" if res.get("cli_synced") else "需完成一次做题平台通行证授权"
+            log(f"[账号] 已同步 GitHub 账号: @{login}（{sync_note}）")
+        return {**res, "github": snap}
+
+    def switch_github_account(
+        self,
+        login: str,
+        *,
+        work_dir: Path = WORK_DIR,
+        worktrees_dir: Path = WORKTREES_DIR,
+        auth_store_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """一键切换至本机 gh 已保存的指定 GitHub 账号并执行全链路同步。"""
+        target = str(login or "").strip().lstrip("@")
+        if not target or not _GH_LOGIN_SAFE_RE.match(target):
+            return {"ok": False, "error": "无效的 GitHub 用户名。", "github": self.get_github_snapshot()}
+        if blocked := self._check_busy_slots_for_account_change("切换账号"):
+            return blocked
+
+        exe = find_gh_executable()
+        if not exe:
+            return {"ok": False, "error": "未检测到 GitHub CLI (`gh`)。", "github": self.get_github_snapshot()}
+
+        try:
+            proc = _run_cmd([exe, "auth", "switch", "--hostname", "github.com", "--user", target], timeout=15)
+        except Exception as exc:
+            return {"ok": False, "error": sanitize_github_text(f"切换账号失败: {exc}")[:200], "github": self.get_github_snapshot()}
+
+        if proc.returncode != 0:
+            err = sanitize_github_text((proc.stderr or proc.stdout or f"exit={proc.returncode}").strip())[:200]
+            return {"ok": False, "error": f"切换至 @{target} 失败：{err}", "github": self.get_github_snapshot()}
+
+        sync_res = self.sync_github_account(
+            work_dir=work_dir, worktrees_dir=worktrees_dir, auth_store_path=auth_store_path
+        )
+        snap = sync_res.get("github") or self.get_github_snapshot()
+        log(f"[账号] 已切换并同步 GitHub 账号: @{snap.get('login') or target}")
+        return {
+            "ok": True,
+            "message": f"已切换至 @{snap.get('login') or target}" + ("" if sync_res.get("cli_synced") else "，请点击「同步做题平台授权」完成首次通行证绑定"),
+            "cli_synced": bool(sync_res.get("cli_synced")),
+            "needs_cli_auth": bool(sync_res.get("needs_cli_auth")),
+            "github": snap,
+        }
+
+    def logout_github_account(
+        self,
+        login: str | None = None,
+        *,
+        auth_store_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """安全退出指定（或当前活跃）GitHub 账号，并同步清理 goldbach-proofs-cli 本地通行证。"""
+        if blocked := self._check_busy_slots_for_account_change("退出登录"):
+            return blocked
+
+        self.cancel_github_login(silent=True)
+        exe = find_gh_executable()
+        if not exe:
+            return {"ok": False, "error": "未检测到 GitHub CLI (`gh`)。", "github": self.get_github_snapshot()}
+
+        cur = self.get_github_snapshot()
+        target = str(login or cur.get("login") or "").strip().lstrip("@")
+        if not target:
+            return {"ok": False, "error": "当前未登录 GitHub 账号。", "github": cur}
+        if not _GH_LOGIN_SAFE_RE.match(target):
+            return {"ok": False, "error": "无效的 GitHub 用户名。", "github": cur}
+
+        try:
+            proc = subprocess.run(
+                [exe, "auth", "logout", "--hostname", "github.com", "--user", target],
+                input="y\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=20,
+                **_hidden_subprocess_kwargs(),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": sanitize_github_text(f"退出登录失败: {exc}")[:200], "github": self.get_github_snapshot()}
+
+        if proc.returncode != 0:
+            err = sanitize_github_text((proc.stderr or proc.stdout or f"exit={proc.returncode}").strip())[:200]
+            return {"ok": False, "error": f"退出 @{target} 失败：{err}", "github": self.get_github_snapshot()}
+
+        removed_pass = remove_cli_contributor_pass(target, auth_store_path=auth_store_path)
+        reset_cached_user_tier_profile()
+        snap = self.refresh_github_status(auth_store_path=auth_store_path)
+        log(f"[账号] 已退出 GitHub 账号: @{target}" + ("（已清理本地做题通行证）" if removed_pass else ""))
+        return {
+            "ok": True,
+            "message": f"已安全退出 @{target}",
+            "removed_cli_pass": removed_pass,
+            "github": snap,
+        }
+
+    def cancel_github_login(self, *, silent: bool = False) -> dict[str, Any]:
+        """安全终止正在进行的 GitHub Device Flow 登录子进程并回收句柄。"""
+        proc: subprocess.Popen[str] | None = None
+        was_active = False
+        with self._github_lock:
+            proc = self._github_login_proc
+            self._github_login_proc = None
+            was_active = bool(self._github_login_flow.get("active"))
+            if was_active:
+                self._github_login_flow = {
+                    **default_github_login_flow_dict(),
+                    "phase": "cancelled",
+                    "message": "已取消授权登录",
+                }
+        if proc is not None and proc.poll() is None:
+            _terminate_process_tree(proc)
+        snap = self._publish_github_state() if (was_active and not silent) else self.get_github_snapshot()
+        return {"ok": True, "cancelled": was_active, "github": snap}
+
+    def start_github_login(
+        self,
+        *,
+        mode: str = "gh",
+        work_dir: Path = WORK_DIR,
+        worktrees_dir: Path = WORKTREES_DIR,
+        auth_store_path: Path | None = None,
+    ) -> dict[str, Any]:
+        """后台静默启动 GitHub Device Flow 授权（mode='gh' 绑定/新增账号，mode='cli' 同步做题平台 90 天通行证）。"""
+        norm_mode = "cli" if str(mode or "").strip().lower() == "cli" else "gh"
+        if norm_mode == "gh":
+            if blocked := self._check_busy_slots_for_account_change("绑定或切换账号"):
+                return blocked
+        exe = find_gh_executable()
+        if not exe:
+            return {"ok": False, "error": "未检测到 GitHub CLI (`gh`)，请先安装 `gh`。", "github": self.get_github_snapshot()}
+
+        cur = self.get_github_snapshot()
+        if norm_mode == "cli" and not cur.get("logged_in"):
+            return {"ok": False, "error": "请先绑定 GitHub 账号，再同步做题平台通行证。", "github": cur}
+
+        # 若已有进行中的登录流，先安全取消旧流程再开启新流程
+        self.cancel_github_login(silent=True)
+
+        target_login = str(cur.get("login") or "") if norm_mode == "cli" else ""
+        with self._github_lock:
+            self._github_login_flow = {
+                "active": True,
+                "mode": norm_mode,
+                "phase": "starting",
+                "user_code": "",
+                "verification_uri": "https://github.com/login/device",
+                "target_login": target_login,
+                "message": "正在向 GitHub 请求一次性授权码..." if norm_mode == "gh" else f"正在为 @{target_login} 请求做题平台设备授权码...",
+                "started_at": now_str(),
+            }
+        self._publish_github_state()
+
+        if norm_mode == "gh":
+            cmd = [
+                exe, "auth", "login",
+                "--hostname", "github.com",
+                "--git-protocol", "https",
+                "--web",
+                "--scopes", "gist,read:org,repo,workflow",
+            ]
+            env = os.environ.copy()
+            # 禁止 gh 自己重复弹出系统浏览器，统一由控制台引导页让用户一键复制验证码并打开
+            env["GH_BROWSER"] = "cmd /c rem" if os.name == "nt" else "true"
+            env["BROWSER"] = env["GH_BROWSER"]
+            cwd = str(SCRIPT_DIR)
+        else:
+            site = str(self.get_config().get("site") or DEFAULT_SITE)
+            cmd = [_cli_python_executable(), str(CLI_SCRIPT), "auth", "--problem", "goldbach"]
+            env = build_cli_env(site)
+            cwd = str(work_dir if work_dir.is_dir() else SCRIPT_DIR)
+
+        def _worker() -> None:
+            proc: subprocess.Popen[str] | None = None
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.PIPE if norm_mode == "gh" else subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **_hidden_subprocess_kwargs(),
+                )
+                with self._github_lock:
+                    self._github_login_proc = proc
+
+                pressed_enter = False
+
+                def _auto_press_enter() -> None:
+                    nonlocal pressed_enter
+                    if norm_mode != "gh" or pressed_enter or proc is None or proc.stdin is None:
+                        return
+                    pressed_enter = True
+                    try:
+                        proc.stdin.write("\n")
+                        proc.stdin.flush()
+                        proc.stdin.close()
+                    except Exception:
+                        pass
+
+                # 兜底 1.8 秒后发送回车推进 `Press Enter to open...`，防止等待按键卡住
+                if norm_mode == "gh":
+                    threading.Timer(1.8, _auto_press_enter).start()
+
+                tail_lines: deque[str] = deque(maxlen=12)
+                if proc.stdout is not None:
+                    for raw_line in proc.stdout:
+                        line = sanitize_github_text(raw_line.strip())
+                        if line:
+                            tail_lines.append(line)
+                        code, uri = parse_device_flow_output(raw_line)
+                        if "press enter" in raw_line.lower():
+                            _auto_press_enter()
+                        if code or uri:
+                            with self._github_lock:
+                                if not self._github_login_flow.get("active"):
+                                    break
+                                if code:
+                                    self._github_login_flow["user_code"] = code
+                                if uri:
+                                    self._github_login_flow["verification_uri"] = uri
+                                self._github_login_flow["phase"] = "waiting_approval"
+                                self._github_login_flow["message"] = (
+                                    "请复制上方 8 位验证码，前往 GitHub 授权页面粘贴确认；授权完成后此处将自动同步。"
+                                )
+                            self._publish_github_state()
+
+                rc = proc.wait(timeout=900)
+                with self._github_lock:
+                    still_mine = self._github_login_proc is proc
+                    if still_mine:
+                        self._github_login_proc = None
+                    was_cancelled = (self._github_login_flow.get("phase") == "cancelled") or (not still_mine)
+                if was_cancelled:
+                    return
+
+                if rc == 0:
+                    with self._github_lock:
+                        self._github_login_flow["phase"] = "syncing"
+                        self._github_login_flow["message"] = "网页授权成功，正在全链路同步至做题程序与 Git 配置..."
+                    self._publish_github_state()
+
+                    sync_res = self.sync_github_account(
+                        work_dir=work_dir, worktrees_dir=worktrees_dir, auth_store_path=auth_store_path
+                    )
+                    new_login = str((sync_res.get("github") or {}).get("login") or target_login)
+                    cli_ok = bool(sync_res.get("cli_synced"))
+                    with self._github_lock:
+                        self._github_login_flow = {
+                            **default_github_login_flow_dict(),
+                            "active": False,
+                            "mode": norm_mode,
+                            "phase": "success",
+                            "target_login": new_login,
+                            "message": (
+                                f"已成功绑定并全链路同步 @{new_login}！"
+                                if cli_ok
+                                else f"已登录 GitHub @{new_login}；请点击下方「同步做题平台授权」完成首次贡献者通行证确认。"
+                            ),
+                        }
+                    self._publish_github_state()
+                else:
+                    err_summary = sanitize_github_text(" | ".join(list(tail_lines)[-2:]))[:180] or f"授权进程退出 (exit={rc})"
+                    with self._github_lock:
+                        self._github_login_flow = {
+                            **default_github_login_flow_dict(),
+                            "active": False,
+                            "mode": norm_mode,
+                            "phase": "error",
+                            "message": f"授权未完成：{err_summary}",
+                        }
+                    self._publish_github_state()
+            except Exception as exc:
+                if proc is not None and proc.poll() is None:
+                    _terminate_process_tree(proc)
+                with self._github_lock:
+                    if self._github_login_proc is proc:
+                        self._github_login_proc = None
+                    if self._github_login_flow.get("phase") != "cancelled":
+                        self._github_login_flow = {
+                            **default_github_login_flow_dict(),
+                            "active": False,
+                            "mode": norm_mode,
+                            "phase": "error",
+                            "message": sanitize_github_text(f"启动授权流程失败：{exc}")[:180],
+                        }
+                self._publish_github_state()
+
+        t = threading.Thread(target=_worker, daemon=True, name=f"github-login-{norm_mode}")
+        with self._github_lock:
+            self._github_login_thread = t
+        t.start()
+        return {"ok": True, "message": "已启动 GitHub 网页授权流程", "github": self.get_github_snapshot()}
 
     def apply_update_and_restart(
         self,
@@ -7030,28 +9235,45 @@ class MonitorEngine:
             elif len(tasks_map) < limit:
                 return _drop_invalid_from_queue("已通过或关闭（已从开放任务池消失）")
 
-        # 复用 prefilter_candidate 复核冻结命题（保留队列已选资格，仅拦截关闭/pending 熔断）
-        ok_pre, reason_pre, gap = prefilter_candidate(
-            prob,
-            tid_clean,
-            site,
-            allow_research=True,
-            allow_target=True,
-            allow_pending=allow_pending,
-            max_points=None,
-            live_points=item.get("points") if isinstance(item.get("points"), int) else None,
-            live_meta=live_meta,
+        # 若已拿到实时开放元数据且本地已有完整 prepare 快照，直接复用快照免去一次串行 prepare 往返
+        cached_snap = item.get("prepare_snapshot") if isinstance(item.get("prepare_snapshot"), dict) else None
+        live_ready_ok = (
+            isinstance(live_meta, dict)
+            and str(live_meta.get("readiness") or "").strip().lower() == "ready"
+            and cached_snap is not None
+            and bool(cached_snap.get("template") or cached_snap.get("statement"))
         )
-        if not ok_pre:
-            if any(k in reason_pre for k in ("409", "task_closed", "已关闭", "pending_verifications", "待核验", "proved")):
-                return _drop_invalid_from_queue(reason_pre)
-            # 若仅是临时网络异常且本地已有缓存快照，仍允许继续派发；否则明确报错不丢题
-            if not item.get("prepare_snapshot"):
-                return {"ok": False, "error": f"复核题目状态失败，请稍后重试：{reason_pre}"}
+        gap: dict[str, Any] | None = None
+        if not live_ready_ok:
+            # 复用 prefilter_candidate 复核冻结命题（保留队列已选资格，仅拦截关闭/pending 熔断）
+            ok_pre, reason_pre, gap = prefilter_candidate(
+                prob,
+                tid_clean,
+                site,
+                allow_research=True,
+                allow_target=True,
+                allow_pending=allow_pending,
+                max_points=None,
+                live_points=item.get("points") if isinstance(item.get("points"), int) else None,
+                live_meta=live_meta,
+            )
+            if not ok_pre:
+                if any(k in reason_pre for k in ("409", "task_closed", "已关闭", "pending_verifications", "待核验", "proved")):
+                    return _drop_invalid_from_queue(reason_pre)
+                # 若仅是临时网络异常且本地已有缓存快照，仍允许继续派发；否则明确报错不丢题
+                if not cached_snap:
+                    return {"ok": False, "error": f"复核题目状态失败，请稍后重试：{reason_pre}"}
 
-        snap = _build_prepare_snapshot(gap) if isinstance(gap, dict) else item.get("prepare_snapshot")
+        snap = _build_prepare_snapshot(gap) if isinstance(gap, dict) else cached_snap
         fp_tag = (match_exact_fastpass_difficulty_tag(gap) or "") if isinstance(gap, dict) else str(item.get("fastpass_difficulty_tag") or "")
-        pts = item.get("points") if isinstance(item.get("points"), int) else (gap.get("points_base") if isinstance(gap, dict) and isinstance(gap.get("points_base"), int) else None)
+        pts = (
+            live_meta.get("points")
+            if isinstance(live_meta, dict) and isinstance(live_meta.get("points"), int)
+            else (item.get("points") if isinstance(item.get("points"), int) else (gap.get("points_base") if isinstance(gap, dict) and isinstance(gap.get("points_base"), int) else None))
+        )
+        exp_pts = gap.get("_expected_points") if isinstance(gap, dict) and isinstance(gap.get("_expected_points"), int) else (item.get("expected_points") if isinstance(item.get("expected_points"), int) else None)
+        raw_pts = gap.get("_raw_points") if isinstance(gap, dict) and isinstance(gap.get("_raw_points"), int) else (item.get("raw_points") if isinstance(item.get("raw_points"), int) else pts)
+        mult = gap.get("_multiplier") if isinstance(gap, dict) and isinstance(gap.get("_multiplier"), (int, float)) else (item.get("multiplier") if isinstance(item.get("multiplier"), (int, float)) else None)
 
         # 确保待命/暂停态手动派发单题也具备日志监听器与看门狗保护
         self._register_log_sink()
@@ -7091,6 +9313,10 @@ class MonitorEngine:
                 fastpass_difficulty_tag=fp_tag,
                 prepared_snapshot=snap,
                 candidate_points=pts,
+                expected_points=exp_pts,
+                raw_points=raw_pts,
+                multiplier=mult,
+                enforce_points_gate=False,
                 preferred_slot=chosen_slot,
                 on_slot_released=self._on_slot_released,
                 **self._common_worker_kw(cfg, mcfg),
@@ -7207,13 +9433,29 @@ class MonitorEngine:
         tpl = str(prep_data.get("template") or "") if isinstance(prep_data, dict) else ""
         snap = _build_prepare_snapshot(gap_detail, template=tpl)
         fp_tag = match_exact_fastpass_difficulty_tag(gap_detail) or match_exact_zh_difficulty_tag(gap_detail) or ""
+        # 4. 只读查询 v3 show 预览预期实得分（手动代号入队不强制拦死 0 分题，但明确提示预期实得分）
+        v3_prev = fetch_v3_task_preview(tid_clean, site)
+        if isinstance(v3_prev, dict):
+            st_v3 = str(v3_prev.get("status") or "").strip().lower()
+            if v3_prev.get("proved") is True or st_v3 in _CLOSED_TASK_STATUSES:
+                return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已通过或已关闭（status={st_v3 or 'proved'}），未入队"}
+            pv_v3 = _safe_int_val(v3_prev.get("pending_verifications"))
+            if not allow_pending and pv_v3 is not None and pv_v3 > 0:
+                return {"ok": False, "error": f"题目 [{prob}] {tid_clean} 已有 {pv_v3} 份待核验提交，已按防撞车规则拦截"}
         pts = (
-            live_meta.get("points") if isinstance(live_meta, dict) and isinstance(live_meta.get("points"), int) else (
-                gap_detail.get("points") if isinstance(gap_detail.get("points"), int) else (
-                    gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) else None
+            (v3_prev.get("points") if isinstance(v3_prev, dict) and isinstance(v3_prev.get("points"), int) else None)
+            if isinstance(v3_prev, dict) and isinstance(v3_prev.get("points"), int)
+            else (
+                live_meta.get("points") if isinstance(live_meta, dict) and isinstance(live_meta.get("points"), int) else (
+                    gap_detail.get("points") if isinstance(gap_detail.get("points"), int) else (
+                        gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) else None
+                    )
                 )
             )
         )
+        exp_pts = v3_prev.get("expected_points") if isinstance(v3_prev, dict) and isinstance(v3_prev.get("expected_points"), int) else None
+        raw_pts = v3_prev.get("raw_points") if isinstance(v3_prev, dict) and isinstance(v3_prev.get("raw_points"), int) else pts
+        mult = v3_prev.get("multiplier") if isinstance(v3_prev, dict) and isinstance(v3_prev.get("multiplier"), (int, float)) else None
         rep = self._extract_reported_users(live_meta)
         if rep is None:
             rep = self._extract_reported_users(gap_detail)
@@ -7221,6 +9463,9 @@ class MonitorEngine:
         item = {
             "id": tid_clean,
             "points": pts,
+            "expected_points": exp_pts,
+            "raw_points": raw_pts,
+            "multiplier": mult,
             "role": str(gap_detail.get("role") or (live_meta.get("role") if isinstance(live_meta, dict) else "") or ""),
             "reported_users": rep,
             "pending_verifications": pv,
@@ -7251,7 +9496,13 @@ class MonitorEngine:
 
         self._register_log_sink()
         self._ensure_patrol_worker_started()
-        pts_note = f"，{pts} 分" if isinstance(pts, int) else ""
+        if isinstance(exp_pts, int) and isinstance(raw_pts, int) and exp_pts != raw_pts:
+            mult_part = f" × {mult:g}" if isinstance(mult, (int, float)) else ""
+            pts_note = f"，预期实得 {exp_pts} 分（原分 {raw_pts}{mult_part}）"
+        elif isinstance(exp_pts, int):
+            pts_note = f"，预期实得 {exp_pts} 分"
+        else:
+            pts_note = f"，{pts} 分" if isinstance(pts, int) else ""
         tag_note = f"，{fp_tag}" if fp_tag else ""
         log(f"[手动入队] 已将 [{prob}] {tid_clean} 加入溢出接力队列（当前待补位 {len(ov_snap)} 题{pts_note}{tag_note}）。")
         self.events.publish("state", {"overflow_queue": ov_snap})
@@ -7259,10 +9510,10 @@ class MonitorEngine:
         added_view = next((x for x in ov_snap if x.get("problem") == prob and x.get("task_id") == tid_clean), None)
         return {
             "ok": True,
-            "task": added_view or {"problem": prob, "task_id": tid_clean, "points": pts, "fastpass_tag": fp_tag},
+            "task": added_view or {"problem": prob, "task_id": tid_clean, "points": pts, "expected_points": exp_pts, "raw_points": raw_pts, "multiplier": mult, "fastpass_tag": fp_tag},
             "queue_length": len(ov_snap),
             "overflow_queue": ov_snap,
-            "message": f"已将 [{prob}] {tid_clean} 加入排队",
+            "message": f"已将 [{prob}] {tid_clean} 加入排队{pts_note}",
         }
 
     @staticmethod
@@ -7334,6 +9585,18 @@ class MonitorEngine:
             out["_prepare_template"] = tpl
         return out
 
+    def _all_in_flight_task_keys(self, *, include_overflow: bool = True) -> set[tuple[str, str]]:
+        """统一收集当前活跃槽位、后台静默核验池（及可选溢出接力队列）的 (problem, task_id) 去重集合。"""
+        keys: set[tuple[str, str]] = set(self.guard.active_task_keys()) | self.bg_verifying_task_keys()
+        if include_overflow:
+            with self._overflow_lock:
+                for e in self._overflow_queue:
+                    ep = str(e.get("problem") or "")
+                    etid = str((e.get("item") or {}).get("id") or "")
+                    if ep and etid:
+                        keys.add((ep, etid))
+        return keys
+
     def _run_backlog_scan_and_dispatch(self, *, dry_run: bool = False) -> dict[str, Any]:
         """执行存量开放题检索（不限积分，全量拉取 + 前置依赖全部已证完硬约束 + 中文题面 难度：简单/中等/困难），自动入槽并把余题转入接力队列。"""
         t0 = time.monotonic()
@@ -7353,13 +9616,7 @@ class MonitorEngine:
         )
 
         # 收集当前活跃槽位、后台静默核验池与排队区已有题目，严格去重（绝不触碰 self._seen_by_problem 基线）
-        existing_keys: set[tuple[str, str]] = set(self.guard.active_task_keys()) | self.bg_verifying_task_keys()
-        with self._overflow_lock:
-            for e in self._overflow_queue:
-                ep = str(e.get("problem") or "")
-                etid = str((e.get("item") or {}).get("id") or "")
-                if ep and etid:
-                    existing_keys.add((ep, etid))
+        existing_keys = self._all_in_flight_task_keys(include_overflow=True)
 
         # 1. 并发全量拉取各已启用研究台的 ready 开放任务池并做轻量粗筛
         coarse_candidates: list[tuple[str, dict[str, Any]]] = []
@@ -7505,11 +9762,43 @@ class MonitorEngine:
                     gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) and not isinstance(gap_detail.get("points_base"), bool) else None
                 )
             )
+            # 0-token v3 show 预览：拦截已关闭、待核验以及 0 分/低于最低预期实得分门槛的题
+            v3_prev = fetch_v3_task_preview(tid, site)
+            exp_pts: int | None = None
+            raw_pts: int | None = pts
+            mult: float | None = None
+            if isinstance(v3_prev, dict):
+                st_v3 = str(v3_prev.get("status") or "").strip().lower()
+                if v3_prev.get("proved") is True or st_v3 in _CLOSED_TASK_STATUSES:
+                    return None
+                if not allow_pending:
+                    pv_v3 = _safe_int_val(v3_prev.get("pending_verifications"))
+                    if pv_v3 is not None and pv_v3 > 0:
+                        log(f"[存量扫荡] 跳过 [{prob}] {tid}：已有 {pv_v3} 份待核验（0-token 拦截）")
+                        return None
+                exp_pts = v3_prev.get("expected_points")
+                raw_pts = v3_prev.get("raw_points") if isinstance(v3_prev.get("raw_points"), int) else pts
+                mult = v3_prev.get("multiplier")
+                if isinstance(v3_prev.get("points"), int):
+                    pts = v3_prev["points"]
+            ok_pts, pts_reason = evaluate_expected_points_gate(
+                exp_pts,
+                raw_pts,
+                mult,
+                allow_zero_expected_points=bool(cfg.get("allow_zero_expected_points", False)),
+                min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
+            )
+            if not ok_pts:
+                log(f"[存量扫荡] 跳过 [{prob}] {tid}：{pts_reason}")
+                return None
 
             snap = _build_prepare_snapshot(gap_detail, template=str(gap_detail.get("_prepare_template") or ""))
             item = {
                 "id": tid,
                 "points": pts,
+                "expected_points": exp_pts,
+                "raw_points": raw_pts,
+                "multiplier": mult,
                 "role": str(gap_detail.get("role") or meta.get("role") or ""),
                 "reported_users": rep,
                 "pending_verifications": _extract_pending_verifications(gap_detail, meta),
@@ -7571,6 +9860,9 @@ class MonitorEngine:
                                     fastpass_difficulty_tag=str(item.get("fastpass_difficulty_tag") or ""),
                                     prepared_snapshot=item.get("prepare_snapshot"),
                                     candidate_points=item.get("points") if isinstance(item.get("points"), int) else None,
+                                    expected_points=item.get("expected_points") if isinstance(item.get("expected_points"), int) else None,
+                                    raw_points=item.get("raw_points") if isinstance(item.get("raw_points"), int) else (item.get("points") if isinstance(item.get("points"), int) else None),
+                                    multiplier=item.get("multiplier") if isinstance(item.get("multiplier"), (int, float)) else None,
                                     on_slot_released=self._on_slot_released,
                                     **common_kw,
                                 )
@@ -7786,6 +10078,9 @@ class MonitorEngine:
                 "problem": str(e.get("problem") or ""),
                 "task_id": str(item.get("id") or ""),
                 "points": item.get("points"),
+                "expected_points": item.get("expected_points"),
+                "raw_points": item.get("raw_points"),
+                "multiplier": item.get("multiplier"),
                 "role": str(item.get("role") or ""),
                 "fastpass_tag": str(item.get("fastpass_difficulty_tag") or ""),
                 "plain_zh": str(item.get("plain_zh") or "")[:120],
@@ -7834,6 +10129,7 @@ class MonitorEngine:
             "app_version": APP_VERSION,
             "server_now": round(time.time(), 3),
             "update_info": self.get_update_info_snapshot(),
+            "github": self.get_github_snapshot(),
             "status": status,
             "backlog_scanning": backlog_scanning,
             "pid": os.getpid(),
@@ -7910,9 +10206,9 @@ def main() -> int:
     if not CLI_SCRIPT.is_file():
         log(f"错误：未找到官方 CLI 脚本 {CLI_SCRIPT}")
         return 1
-    if args.interval < 60:
-        log("警告：为遵守平台频率规范，已将轮询间隔下限修正为 60 秒。")
-        args.interval = 60
+    if args.interval < 10:
+        log("警告：为遵守平台频率规范，已将轮询间隔下限修正为 10 秒。")
+        args.interval = 10
     if args.max_parallel < 1:
         log("警告：--max-parallel 至少为 1，已自动修正为 1。")
         args.max_parallel = 1
