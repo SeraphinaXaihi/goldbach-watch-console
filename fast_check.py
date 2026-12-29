@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import errno
 import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -30,14 +32,26 @@ else:
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 CLI_ROOT = SCRIPT_DIR / "goldbach-proofs-cli"
-MAIN_REPO_ROOT = SCRIPT_DIR / "goldbach-work"
+_ENV_MAIN_REPO = os.environ.get("FAST_CHECK_MAIN_REPO", "").strip()
+MAIN_REPO_ROOT = Path(_ENV_MAIN_REPO).resolve() if _ENV_MAIN_REPO else (SCRIPT_DIR / "goldbach-work")
 OLEAN_BUILD_LOCK_FILE = SCRIPT_DIR / ".fast_check_olean_build.lock"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 SHARED_GRH_ROOTS = frozenset({"Main", "Statements"})
 SHARED_GRH_PREFIXES = ("Lib.", "New.")
 LOCAL_LIB_ROOTS = frozenset({"ResearchSupport"})
 LOCAL_LIB_PREFIXES = ("Conjectures.", "ResearchSupport.")
+DEFAULT_LEAN_TIMEOUT_SECONDS = int(os.environ.get("FAST_CHECK_TIMEOUT", "300") or "300")
+DEFAULT_LAKE_BUILD_TIMEOUT_SECONDS = int(os.environ.get("FAST_CHECK_LAKE_TIMEOUT", "600") or "600")
+DEFAULT_LOCK_WAIT_TIMEOUT_SECONDS = 600.0
 _NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+_IMPORT_RE = re.compile(r"^\s*import\s+([A-Za-z0-9_.]+)\s*$")
+_THEOREM_DECL_RE = re.compile(r"(?m)^\s*(?:(?:private|protected|noncomputable)\s+)*(?:theorem|lemma)\s+(Conjectures\.[A-Za-z0-9_.]+)\b")
+_LOCK_RETRY_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in ("EACCES", "EAGAIN", "EDEADLK", "EWOULDBLOCK")
+    if hasattr(errno, name)
+)
+_IDENT_CHAR_RE = re.compile(r"[A-Za-z0-9_]")
 
 
 def _hidden_subprocess_kwargs() -> dict[str, object]:
@@ -48,6 +62,82 @@ def _hidden_subprocess_kwargs() -> dict[str, object]:
     si.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
     si.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
     return {"creationflags": _NO_WINDOW_FLAGS, "startupinfo": si}
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """强杀子进程及其整棵子进程树，彻底防止超时或中断后残留 lean.exe 耗尽内存。"""
+    pid = getattr(proc, "pid", None)
+    if proc.poll() is not None:
+        return
+    if os.name == "nt" and pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                **_hidden_subprocess_kwargs(),
+            )
+        except Exception:
+            pass
+    elif os.name != "nt" and pid:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=3.0)
+    except Exception:
+        pass
+
+
+def _run_cmd_tree_safe(
+    cmd: list[str],
+    *,
+    cwd: str | Path | None = None,
+    env: dict[str, str] | None = None,
+    input_text: str | None = None,
+    timeout: float | None = None,
+    capture_output: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """统一无黑框子进程执行封装：超时或异常中断时强杀整棵进程树，绝不遗留孤儿 lean.exe / lake。"""
+    kwargs: dict[str, object] = dict(_hidden_subprocess_kwargs())
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+    stdin_arg = subprocess.PIPE if input_text is not None else subprocess.DEVNULL
+    out_arg = subprocess.PIPE if capture_output else None
+    err_arg = subprocess.PIPE if capture_output else None
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        env=env,
+        stdin=stdin_arg,
+        stdout=out_arg,
+        stderr=err_arg,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **kwargs,
+    )
+    try:
+        stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+        return subprocess.CompletedProcess(cmd, proc.returncode, stdout or "", stderr or "")
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=2.0)
+        except Exception:
+            pass
+        raise
+    except BaseException:
+        _kill_process_tree(proc)
+        raise
 WARMUP_LEAN_SOURCE = (
     "import Mathlib.Basic.Real.Basic\n"
     "import Mathlib.Analysis.SpecialFunctions.Log.Basic\n"
@@ -127,27 +217,33 @@ def _recommended_lean_threads() -> int:
 
 
 @contextmanager
-def _global_olean_build_lock(lock_file: Path = OLEAN_BUILD_LOCK_FILE) -> Iterator[None]:
-    """跨进程 OS 内核级文件锁（进程异常终止或被 taskkill 时内核自动释放，永不留僵尸锁）。"""
+def _global_olean_build_lock(
+    lock_file: Path = OLEAN_BUILD_LOCK_FILE,
+    *,
+    timeout: float = DEFAULT_LOCK_WAIT_TIMEOUT_SECONDS,
+) -> Iterator[None]:
+    """跨进程 OS 内核级文件锁（无缓冲 fd + 精确 errno 退避 + 超时防死等，进程强杀后内核自动释放）。"""
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(lock_file, "a+b")
+    open_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+    fd = os.open(str(lock_file), open_flags)
     locked = False
     announced_wait = False
+    deadline = time.monotonic() + max(10.0, float(timeout))
     try:
-        fh.seek(0)
-        if fh.tell() == 0 and lock_file.stat().st_size == 0:
-            fh.write(b"0")
-            fh.flush()
         while True:
             try:
-                fh.seek(0)
+                os.lseek(fd, 0, os.SEEK_SET)
                 if os.name == "nt":
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 else:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 locked = True
                 break
-            except OSError:
+            except OSError as exc:
+                if exc.errno not in _LOCK_RETRY_ERRNOS:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"等待全局 .olean 构建锁超过 {timeout:.0f}s，已中止防死等") from exc
                 if not announced_wait:
                     print("[fast_check] 另一槽位正在构建共享前置模块，静默等待构建锁释放后直接复用...", flush=True)
                     announced_wait = True
@@ -156,15 +252,15 @@ def _global_olean_build_lock(lock_file: Path = OLEAN_BUILD_LOCK_FILE) -> Iterato
     finally:
         if locked:
             try:
-                fh.seek(0)
+                os.lseek(fd, 0, os.SEEK_SET)
                 if os.name == "nt":
-                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
                 else:
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
             except OSError:
                 pass
         try:
-            fh.close()
+            os.close(fd)
         except OSError:
             pass
 
@@ -209,7 +305,7 @@ _FAST_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 
 def _strip_lean_comments_and_strings(source_text: str) -> str:
-    """快速剥离 Lean 4 行注释、嵌套块注释与双引号字符串，防止注释中提及关键字导致误报。"""
+    """快速剥离 Lean 4 行注释、嵌套块注释、双引号字符串与字符字面量，防止注释或 '\"' 字符引起误报/漏报。"""
     out: list[str] = []
     i = 0
     n = len(source_text)
@@ -254,6 +350,16 @@ def _strip_lean_comments_and_strings(source_text: str) -> str:
             out.append('""')
             i += 1
             continue
+        # Lean 4 单引号字符字面量（如 '"' 或 '\''），避免前接标识符后缀 x' 被误判
+        if ch == "'" and (i == 0 or not _IDENT_CHAR_RE.match(source_text[i - 1])):
+            if i + 3 < n and nxt == "\\" and source_text[i + 3] == "'":
+                out.append("''")
+                i += 4
+                continue
+            if i + 2 < n and nxt not in ("'", "\n", "\\") and source_text[i + 2] == "'":
+                out.append("''")
+                i += 3
+                continue
         out.append(ch)
         i += 1
     return "".join(out)
@@ -318,17 +424,14 @@ def build_lean_path(
         return os.pathsep.join(entries)
 
     # 兜底：若本地目录结构异常，则回退一次 lake env printenv LEAN_PATH
-    proc = subprocess.run(
-        ["lake", "env", "printenv", "LEAN_PATH"],
-        cwd=str(lean_dir),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        **_hidden_subprocess_kwargs(),
-    )
+    try:
+        proc = _run_cmd_tree_safe(
+            ["lake", "env", "printenv", "LEAN_PATH"],
+            cwd=lean_dir,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit("错误：执行 lake env printenv LEAN_PATH 超时（30s）。")
     if proc.returncode != 0 or not proc.stdout.strip():
         raise SystemExit(f"错误：无法确定 LEAN_PATH: {(proc.stderr or proc.stdout).strip()}")
     for part in proc.stdout.strip().split(os.pathsep):
@@ -346,22 +449,14 @@ def classify_local_imports(source_text: str) -> tuple[list[str], list[str]]:
     shared_grh: list[str] = []
     seen_local: set[str] = set()
     seen_shared: set[str] = set()
-    in_block_comment = False
-    for line in source_text.splitlines():
+    stripped_src = _strip_lean_comments_and_strings(source_text)
+    for line in stripped_src.splitlines():
         stripped = line.strip()
-        if in_block_comment:
-            if "-/" in stripped:
-                in_block_comment = False
+        if not stripped:
             continue
-        if stripped.startswith("/-"):
-            if "-/" not in stripped[2:]:
-                in_block_comment = True
-            continue
-        m = re.match(r"^\s*import\s+([A-Za-z0-9_.]+)(?:\s+--.*)?\s*$", line)
+        m = _IMPORT_RE.match(stripped)
         if not m:
-            if stripped and not stripped.startswith("--"):
-                break
-            continue
+            break
         mod = m.group(1)
         if is_local_repo_module(mod):
             if mod not in seen_local:
@@ -372,6 +467,16 @@ def classify_local_imports(source_text: str) -> tuple[list[str], list[str]]:
                 seen_shared.add(mod)
                 shared_grh.append(mod)
     return slot_local, shared_grh
+
+
+def _read_toolchain_tag(lean_dir: Path) -> str:
+    tc_file = lean_dir / "lean-toolchain"
+    try:
+        if tc_file.is_file():
+            return tc_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    return ""
 
 
 def _file_sha256(path: Path) -> str:
@@ -385,8 +490,36 @@ def _olean_fastsha_path(olean_path: Path) -> Path:
     return olean_path.with_name(olean_path.name + ".fastsha")
 
 
-def _is_olean_fresh(olean_path: Path, src_path: Path, src_sha: str) -> bool:
-    """判断现有 .olean 是否有效且未落后于源码（兼容 .fastsha 精确校验与旧 lake build 产物 mtime 校验）。"""
+def _write_fastsha_atomic(olean_path: Path, digest: str) -> None:
+    if not digest:
+        return
+    try:
+        sha_path = _olean_fastsha_path(olean_path)
+        sha_tmp = sha_path.with_suffix(f".fastsha.tmp.{os.getpid()}")
+        sha_tmp.write_text(digest, encoding="utf-8")
+        os.replace(sha_tmp, sha_path)
+    except OSError:
+        pass
+
+
+def _remove_stale_slot_olean(slot_olean: Path, src_path: Path, expected_sha: str) -> None:
+    """当主仓共享 .olean 已最新时，清理槽位本地残留的过期 .olean，防止 LEAN_PATH 顺序遮蔽（Shadowing）。"""
+    if not slot_olean.is_file():
+        return
+    if _is_olean_fresh(slot_olean, src_path, expected_sha):
+        return
+    try:
+        slot_olean.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        _olean_fastsha_path(slot_olean).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _is_olean_fresh(olean_path: Path, src_path: Path, expected_sha: str) -> bool:
+    """判断现有 .olean 是否有效且与当前复合指纹（toolchain + 源码 + 传递依赖）精确一致。"""
     try:
         st_o = olean_path.stat()
         if st_o.st_size <= 0:
@@ -396,7 +529,7 @@ def _is_olean_fresh(olean_path: Path, src_path: Path, src_sha: str) -> bool:
     sha_file = _olean_fastsha_path(olean_path)
     if sha_file.is_file():
         try:
-            return sha_file.read_text(encoding="utf-8", errors="replace").strip() == src_sha
+            return sha_file.read_text(encoding="utf-8", errors="replace").strip() == expected_sha
         except OSError:
             return False
     try:
@@ -411,11 +544,13 @@ def _collect_local_dependency_dag(
     root_local_mods: list[str],
     initial_shared_grh: list[str],
     main_lean_dir: Path,
-) -> tuple[list[str], list[str]]:
-    """纯静态 DFS 收集全部传递本地依赖的拓扑顺序（底层在前、顶层在后）与全部传递 GRH 模块。"""
+) -> tuple[list[str], list[str], dict[str, list[str]], dict[Path, str]]:
+    """纯静态 DFS 收集全部传递本地依赖的拓扑顺序、直接依赖边、传递 GRH 模块及已读源码 SHA 缓存。"""
     topo_local: list[str] = []
     shared_grh: list[str] = list(dict.fromkeys(initial_shared_grh))
     shared_seen = set(shared_grh)
+    deps_map: dict[str, list[str]] = {}
+    sha_cache: dict[Path, str] = {}
     state: dict[str, int] = {}  # 1=visiting, 2=visited
 
     def _visit(mod: str) -> None:
@@ -427,9 +562,12 @@ def _collect_local_dependency_dag(
         src = lean_dir / rel_lean
         if not src.is_file():
             src = main_lean_dir / rel_lean
+        child_local: list[str] = []
         if src.is_file():
             try:
-                text = src.read_text(encoding="utf-8", errors="replace")
+                raw = src.read_bytes()
+                sha_cache[src] = hashlib.sha256(raw).hexdigest()
+                text = raw.decode("utf-8", errors="replace")
             except OSError:
                 text = ""
             child_local, child_grh = classify_local_imports(text)
@@ -439,62 +577,82 @@ def _collect_local_dependency_dag(
                     shared_grh.append(g)
             for c in child_local:
                 _visit(c)
+        deps_map[mod] = child_local
         state[mod] = 2
         topo_local.append(mod)
 
     for m in root_local_mods:
         _visit(m)
-    return topo_local, shared_grh
+    return topo_local, shared_grh, deps_map, sha_cache
 
 
-def _is_git_clean_tracked_file(lean_dir: Path, src_path: Path) -> bool:
-    """判断源码文件在当前槽位是否为干净已跟踪的仓库公共文件（非槽位私改/未跟踪文件）。"""
+def _batch_git_clean_tracked_files(lean_dir: Path, src_paths: list[Path]) -> set[Path]:
+    """用最多 2 次 git 子进程批量判定一组源码文件是否均为干净已跟踪的仓库公共文件（替代 2N 次串行 git）。"""
+    if not src_paths:
+        return set()
+    repo_root = lean_dir.parent.resolve()
+    rel_to_src: dict[str, Path] = {}
+    rel_list: list[str] = []
+    for sp in src_paths:
+        try:
+            rel_posix = sp.resolve().relative_to(repo_root).as_posix()
+        except Exception:
+            continue
+        if rel_posix not in rel_to_src:
+            rel_to_src[rel_posix] = sp
+            rel_list.append(rel_posix)
+    if not rel_list:
+        return set()
     try:
-        rel = src_path.resolve().relative_to(lean_dir.parent.resolve())
-    except Exception:
-        return False
-    try:
-        cp = subprocess.run(
-            ["git", "status", "--porcelain", "--", str(rel)],
-            cwd=str(lean_dir.parent),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            **_hidden_subprocess_kwargs(),
+        cp_tracked = _run_cmd_tree_safe(
+            ["git", "ls-files", "-z", "--", *rel_list],
+            cwd=repo_root,
+            timeout=10,
         )
-        if cp.returncode != 0:
-            return False
-        if (cp.stdout or "").strip():
-            return False
-        # 确认已被 git 跟踪（排除被 .gitignore 忽略的临时文件）
-        cp2 = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", str(rel)],
-            cwd=str(lean_dir.parent),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            **_hidden_subprocess_kwargs(),
+        if cp_tracked.returncode != 0:
+            return set()
+        tracked = {p.strip() for p in (cp_tracked.stdout or "").split("\0") if p.strip()}
+        if not tracked:
+            return set()
+
+        cp_dirty = _run_cmd_tree_safe(
+            ["git", "status", "--porcelain", "-z", "--", *rel_list],
+            cwd=repo_root,
+            timeout=10,
         )
-        return cp2.returncode == 0
+        if cp_dirty.returncode != 0:
+            return set()
+        dirty: set[str] = set()
+        tokens = [t for t in (cp_dirty.stdout or "").split("\0") if t]
+        idx = 0
+        while idx < len(tokens):
+            entry = tokens[idx]
+            if len(entry) >= 4:
+                status_xy = entry[:2]
+                path_part = entry[3:].replace("\\", "/")
+                dirty.add(path_part)
+                if "R" in status_xy or "C" in status_xy:
+                    idx += 1
+                    if idx < len(tokens):
+                        dirty.add(tokens[idx].replace("\\", "/"))
+            idx += 1
+        return {rel_to_src[r] for r in tracked if r in rel_to_src and r not in dirty}
     except Exception:
-        return False
+        return set()
 
 
 def _resolve_module_plan(
     mod: str,
     lean_dir: Path,
     main_lean_dir: Path,
+    *,
+    sha_cache: dict[Path, str] | None = None,
+    clean_tracked_set: set[Path] | None = None,
 ) -> tuple[bool, Path, Path, Path, str]:
     """确定模块的构建目标：(是否可共享沉淀至主仓, build_lean_dir, src_path, target_olean, src_sha)。
 
     即使主仓工作树尚未 fast-forward 到最新 origin/main，只要槽位中的该模块是干净已跟踪文件，
-    仍将编好的 .olean 与精确源码 SHA-256 (.fastsha) 沉淀至主仓共享 build 目录，供全部槽位按内容哈希 0s 复用。
+    仍将编好的 .olean 与精确复合指纹 (.fastsha) 沉淀至主仓共享 build 目录，供全部槽位 0s 复用。
     """
     rel_parts = mod.split(".")
     slot_src = lean_dir.joinpath(*rel_parts).with_suffix(".lean")
@@ -502,16 +660,30 @@ def _resolve_module_plan(
     slot_olean = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*rel_parts).with_suffix(".olean")
     main_olean = (main_lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*rel_parts).with_suffix(".olean")
 
-    slot_sha = _file_sha256(slot_src) if slot_src.is_file() else ""
-    main_sha = _file_sha256(main_src) if main_src.is_file() else ""
+    cache = sha_cache if sha_cache is not None else {}
+
+    def _get_sha(p: Path) -> str:
+        if p in cache:
+            return cache[p]
+        val = _file_sha256(p) if p.is_file() else ""
+        cache[p] = val
+        return val
+
+    slot_sha = _get_sha(slot_src)
+    main_sha = _get_sha(main_src)
 
     # 1. 主仓与槽位源码完全一致（或仅主仓存在）-> 直接在主仓构建并共享
     if main_src.is_file() and main_sha and (not slot_src.is_file() or slot_sha == main_sha):
         return True, main_lean_dir, main_src, main_olean, main_sha
 
     # 2. 槽位已切到更新的 origin/main（主仓工作树落后）：若该文件在槽位是干净已跟踪文件，
-    #    用槽位源码直编，但将 .olean + .fastsha 沉淀到主仓共享目录，其余同版本槽位凭 SHA-256 精确 0s 复用
-    if slot_src.is_file() and slot_sha and _is_git_clean_tracked_file(lean_dir, slot_src):
+    #    用槽位源码直编，但将 .olean + .fastsha 沉淀到主仓共享目录，其余同版本槽位凭复合指纹精确 0s 复用
+    is_clean = (
+        (slot_src in clean_tracked_set)
+        if clean_tracked_set is not None
+        else (slot_src in _batch_git_clean_tracked_files(lean_dir, [slot_src]))
+    )
+    if slot_src.is_file() and slot_sha and is_clean:
         return True, lean_dir, slot_src, main_olean, slot_sha
 
     # 3. 槽位私改或未跟踪模块 -> 仅编在槽位私有目录，绝不污染主仓共享缓存
@@ -524,11 +696,12 @@ def _build_single_module_olean(
     build_lean_dir: Path,
     src_path: Path,
     target_olean: Path,
-    src_sha: str,
+    composite_sha: str,
     *,
     is_main_shared: bool,
     main_repo_root: Path,
     threads: int,
+    timeout: float = DEFAULT_LEAN_TIMEOUT_SECONDS,
 ) -> float:
     """直接调用 lean.exe -R -j -o 原子生成单个前置模块的 .olean，完全绕过 lake 20k trace 扫描与锁冲突。"""
     t0 = time.monotonic()
@@ -546,17 +719,16 @@ def _build_single_module_olean(
         include_main_top_lib=not is_building_in_main,
     )
     try:
-        proc = subprocess.run(
-            [lean_exe, "-R", str(build_lean_dir), "-j", str(threads), "-o", str(tmp_olean), str(src_path)],
-            cwd=str(build_lean_dir),
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **_hidden_subprocess_kwargs(),
-        )
+        try:
+            proc = _run_cmd_tree_safe(
+                [lean_exe, "-R", str(build_lean_dir), "-j", str(threads), "-o", str(tmp_olean), str(src_path)],
+                cwd=build_lean_dir,
+                env=env,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"[fast_check] 直编前置模块 {mod} 超时（>{timeout:.0f}s），已强杀 lean 进程树。", file=sys.stderr, flush=True)
+            raise SystemExit(124)
         if proc.returncode != 0 or not tmp_olean.is_file():
             err_text = ((proc.stderr or "") + ("\n" + proc.stdout if proc.stdout else "")).strip()
             print(f"[fast_check] 直编前置模块 {mod} 失败 (exit={proc.returncode}):", file=sys.stderr, flush=True)
@@ -568,12 +740,7 @@ def _build_single_module_olean(
                 pass
             raise SystemExit(proc.returncode or 1)
         os.replace(tmp_olean, target_olean)
-        try:
-            sha_tmp = _olean_fastsha_path(target_olean).with_suffix(f".fastsha.tmp.{os.getpid()}")
-            sha_tmp.write_text(src_sha, encoding="utf-8")
-            os.replace(sha_tmp, _olean_fastsha_path(target_olean))
-        except OSError:
-            pass
+        _write_fastsha_atomic(target_olean, composite_sha)
         return time.monotonic() - t0
     finally:
         try:
@@ -590,6 +757,8 @@ def ensure_local_import_oleans(
     shared_grh_mods: list[str] | None = None,
     main_repo_root: Path | None = None,
     lock_file: Path = OLEAN_BUILD_LOCK_FILE,
+    lean_timeout: float = DEFAULT_LEAN_TIMEOUT_SECONDS,
+    lake_timeout: float = DEFAULT_LAKE_BUILD_TIMEOUT_SECONDS,
 ) -> bool:
     """递归检查并加全局锁串行直编缺失本地模块（公共前置沉淀至主仓，跨槽位 0 秒复用，彻底杜绝并发 lake OOM 与 trace 冲突）。"""
     local_lib = lean_dir / ".lake" / "build" / "lib" / "lean"
@@ -606,8 +775,10 @@ def ensure_local_import_oleans(
             if mod not in slot_mods:
                 slot_mods.append(mod)
 
-    # 1. 递归扫描全部传递本地依赖与 GRH 依赖（纯文本扫描 <5ms）
-    topo_local, all_shared_grh = _collect_local_dependency_dag(lean_dir, slot_mods, shared_mods, main_lean_dir)
+    # 1. 递归扫描全部传递本地依赖、直接依赖边与 GRH 依赖（单次读盘缓存，纯文本扫描 <5ms）
+    topo_local, all_shared_grh, deps_map, sha_cache = _collect_local_dependency_dag(
+        lean_dir, slot_mods, shared_mods, main_lean_dir
+    )
 
     # 2. 主仓库只读共享 GRH 库校验：严禁在 slot-* 槽位内触发 lake build Main
     candidate_main_libs = _candidate_shared_grh_lib_dirs(repo_root)
@@ -629,27 +800,68 @@ def ensure_local_import_oleans(
     if not topo_local:
         return False
 
-    # 3. 零锁快路径检查：先确认是否所有传递本地依赖都已就绪
-    plans = {m: _resolve_module_plan(m, lean_dir, main_lean_dir) for m in topo_local}
+    # 3. 批量一次判定所有需检查的槽位源码是否干净已跟踪（将 2N 次 git 压缩为最多 2 次）
+    need_git_check: list[Path] = []
+    for m in topo_local:
+        rel_parts = m.split(".")
+        s_src = lean_dir.joinpath(*rel_parts).with_suffix(".lean")
+        m_src = main_lean_dir.joinpath(*rel_parts).with_suffix(".lean")
+        if s_src.is_file():
+            s_sha = sha_cache.get(s_src) or _file_sha256(s_src)
+            sha_cache[s_src] = s_sha
+            m_sha = (sha_cache.get(m_src) or (_file_sha256(m_src) if m_src.is_file() else ""))
+            sha_cache[m_src] = m_sha
+            if not (m_src.is_file() and m_sha and s_sha == m_sha):
+                need_git_check.append(s_src)
+    clean_tracked_set = _batch_git_clean_tracked_files(lean_dir, need_git_check)
+
+    # 4. 生成拓扑序构建计划与传递复合指纹（toolchain + 源码 SHA + 所有直接本地依赖复合指纹）
+    toolchain_tag = _read_toolchain_tag(lean_dir)
+    raw_plans = {
+        m: _resolve_module_plan(
+            m,
+            lean_dir,
+            main_lean_dir,
+            sha_cache=sha_cache,
+            clean_tracked_set=clean_tracked_set,
+        )
+        for m in topo_local
+    }
+    composite_shas: dict[str, str] = {}
+    for m in topo_local:
+        src_sha = raw_plans[m][4]
+        dep_sig = ",".join(f"{d}:{composite_shas.get(d, '')}" for d in sorted(deps_map.get(m, [])))
+        comp_payload = f"v2\n{toolchain_tag}\n{src_sha}\n{dep_sig}".encode("utf-8")
+        composite_shas[m] = hashlib.sha256(comp_payload).hexdigest()
+
+    plans = {
+        m: (raw_plans[m][0], raw_plans[m][1], raw_plans[m][2], raw_plans[m][3], composite_shas[m])
+        for m in topo_local
+    }
     reused_main_local = any(plan[0] for plan in plans.values())
 
-    def _module_ready(mod: str) -> bool:
-        can_share_main, _bdir, src_path, target_olean, src_sha = plans[mod]
+    def _module_ready(mod: str, rebuilt_set: set[str] | None = None) -> bool:
+        if rebuilt_set and any(d in rebuilt_set for d in deps_map.get(mod, [])):
+            return False
+        can_share_main, _bdir, src_path, target_olean, comp_sha = plans[mod]
+        slot_olean = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*mod.split(".")).with_suffix(".olean")
         if not src_path.is_file():
-            # 源码不存在时检查是否已有现成 .olean（如预编译包）
-            slot_olean = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*mod.split(".")).with_suffix(".olean")
             return target_olean.is_file() or slot_olean.is_file()
         if can_share_main:
-            # 公共模块优先检查主仓 .olean，也兼容槽位自身已有最新 .olean
-            slot_olean = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*mod.split(".")).with_suffix(".olean")
-            return _is_olean_fresh(target_olean, src_path, src_sha) or _is_olean_fresh(slot_olean, src_path, src_sha)
-        return _is_olean_fresh(target_olean, src_path, src_sha)
+            main_fresh = _is_olean_fresh(target_olean, src_path, comp_sha)
+            if main_fresh:
+                # 若主仓共享 .olean 已最新，清除槽位本地残留过期 .olean，防止 LEAN_PATH 遮蔽
+                if slot_olean != target_olean:
+                    _remove_stale_slot_olean(slot_olean, src_path, comp_sha)
+                return True
+            return _is_olean_fresh(slot_olean, src_path, comp_sha)
+        return _is_olean_fresh(target_olean, src_path, comp_sha)
 
     missing_initial = [m for m in topo_local if not _module_ready(m)]
     if not missing_initial:
         return reused_main_local
 
-    # 4. 加跨进程全局锁串行构建缺失模块（Double-Checked Locking：等锁期间若其他槽位已编入主仓则直接跳过复用）
+    # 5. 加跨进程全局锁串行构建缺失模块（Double-Checked Locking：等锁期间若其他槽位已编入主仓则直接跳过复用）
     lean_exe = resolve_lean_executable(lean_dir)
     threads = _recommended_lean_threads()
     DIRECT_BUILD_MAX_MODULES = 4
@@ -666,8 +878,9 @@ def ensure_local_import_oleans(
                 f"{', '.join(missing_now)}",
                 flush=True,
             )
+            rebuilt_mods: set[str] = set()
             for idx, mod in enumerate(missing_now, 1):
-                can_share_main, build_lean_dir, src_path, target_olean, src_sha = plans[mod]
+                can_share_main, build_lean_dir, src_path, target_olean, comp_sha = plans[mod]
                 if not src_path.is_file():
                     print(f"[fast_check] 错误：缺失前置模块源码 {mod}（{src_path}）", file=sys.stderr, flush=True)
                     raise SystemExit(1)
@@ -677,25 +890,29 @@ def ensure_local_import_oleans(
                     build_lean_dir,
                     src_path,
                     target_olean,
-                    src_sha,
+                    comp_sha,
                     is_main_shared=can_share_main,
                     main_repo_root=repo_root,
                     threads=threads,
+                    timeout=lean_timeout,
                 )
+                rebuilt_mods.add(mod)
+                if can_share_main:
+                    slot_olean = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*mod.split(".")).with_suffix(".olean")
+                    if slot_olean != target_olean:
+                        _remove_stale_slot_olean(slot_olean, src_path, comp_sha)
                 scope_tag = "主仓共享" if can_share_main else "槽位私有"
                 print(f"[fast_check] ({idx}/{len(missing_now)}) 已生成 {scope_tag} .olean: {mod} ({cost:.2f}s)", flush=True)
             print(f"[fast_check] 前置模块直编全部完成，共 {len(missing_now)} 个（总计 {time.monotonic() - t_all:.2f}s）。", flush=True)
         else:
             # 缺失传递模块 > 4 个时（整棵大依赖树）：按实际源码所在目录在全局锁内串行 lake build :olean，
-            # 彻底杜绝多槽位并发 lake OOM 与共享 .trace 撞车 error code 22；编完后将干净公共 .olean 沉淀回主仓供其余槽位 0s 复用
+            # 彻底杜绝多槽位并发 lake OOM 与共享 .trace 撞车 error code 22；编完后补写复合指纹 .fastsha 并沉淀公共 .olean 至主仓
             missing_set = set(missing_now)
             main_dir_targets = [m for m in slot_mods if m in missing_set and plans[m][1] == main_lean_dir]
             slot_dir_targets = [m for m in slot_mods if m in missing_set and plans[m][1] != main_lean_dir]
             if not main_dir_targets and not slot_dir_targets:
                 for m in reversed(missing_now):
                     (main_dir_targets if plans[m][1] == main_lean_dir else slot_dir_targets).append(m)
-                main_dir_targets = main_dir_targets[:8]
-                slot_dir_targets = slot_dir_targets[:8]
             for scope_label, build_dir, targets, is_main_dir in (
                 ("主仓共享", main_lean_dir, main_dir_targets, True),
                 ("槽位", lean_dir, slot_dir_targets, False),
@@ -714,24 +931,33 @@ def ensure_local_import_oleans(
                     main_repo_root=repo_root,
                     include_main_top_lib=not is_main_dir,
                 )
-                proc = subprocess.run(
-                    ["lake", "build", *facet_targets],
-                    cwd=str(build_dir),
-                    env=env,
-                    stdin=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    **_hidden_subprocess_kwargs(),
-                )
+                try:
+                    proc = _run_cmd_tree_safe(
+                        ["lake", "build", *facet_targets],
+                        cwd=build_dir,
+                        env=env,
+                        timeout=lake_timeout,
+                        capture_output=False,
+                    )
+                except subprocess.TimeoutExpired:
+                    print(f"[fast_check] lake build :olean 超时（>{lake_timeout:.0f}s），已强杀进程树。", file=sys.stderr, flush=True)
+                    raise SystemExit(124)
                 if proc.returncode != 0:
                     raise SystemExit(proc.returncode)
-                # 将槽位中编出的干净公共模块 .olean 原子沉淀至主仓共享目录，供后续槽位按 SHA-256 0s 复用
-                if not is_main_dir:
+                if is_main_dir:
+                    for m in missing_now:
+                        can_share, _bdir, src_p, target_main_olean, comp_sha = plans[m]
+                        if can_share and comp_sha and target_main_olean.is_file():
+                            _write_fastsha_atomic(target_main_olean, comp_sha)
+                            slot_ol = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*m.split(".")).with_suffix(".olean")
+                            if slot_ol != target_main_olean:
+                                _remove_stale_slot_olean(slot_ol, src_p, comp_sha)
+                else:
+                    # 将槽位中编出的干净公共模块 .olean 原子沉淀至主仓共享目录，供后续槽位按复合指纹 0s 复用
                     synced_cnt = 0
                     for m in missing_now:
-                        can_share, _bdir, _src, target_main_olean, src_sha = plans[m]
-                        if not can_share or not src_sha:
+                        can_share, _bdir, src_p, target_main_olean, comp_sha = plans[m]
+                        if not can_share or not comp_sha:
                             continue
                         slot_built = (lean_dir / ".lake" / "build" / "lib" / "lean").joinpath(*m.split(".")).with_suffix(".olean")
                         if not slot_built.is_file():
@@ -741,9 +967,8 @@ def ensure_local_import_oleans(
                             tmp_cp = target_main_olean.with_name(f"{target_main_olean.name}.sync.{os.getpid()}")
                             shutil.copy2(slot_built, tmp_cp)
                             os.replace(tmp_cp, target_main_olean)
-                            sha_tmp = _olean_fastsha_path(target_main_olean).with_suffix(f".fastsha.tmp.{os.getpid()}")
-                            sha_tmp.write_text(src_sha, encoding="utf-8")
-                            os.replace(sha_tmp, _olean_fastsha_path(target_main_olean))
+                            _write_fastsha_atomic(target_main_olean, comp_sha)
+                            _write_fastsha_atomic(slot_built, comp_sha)
                             synced_cnt += 1
                         except OSError:
                             pass
@@ -754,7 +979,8 @@ def ensure_local_import_oleans(
 
 
 def detect_theorem_name(source_text: str) -> str | None:
-    matches = re.findall(r"(?m)^\s*(?:theorem|lemma)\s+(Conjectures\.[A-Za-z0-9_.]+)\b", source_text)
+    stripped = _strip_lean_comments_and_strings(source_text)
+    matches = _THEOREM_DECL_RE.findall(stripped)
     return matches[-1] if matches else None
 
 
@@ -803,18 +1029,17 @@ def run_warmup(repo_root: Path) -> int:
     lean_exe = resolve_lean_executable(lean_dir)
     env = os.environ.copy()
     env["LEAN_PATH"] = build_lean_path(lean_dir)
-    proc = subprocess.run(
-        [lean_exe, "--stdin"],
-        input=WARMUP_LEAN_SOURCE,
-        cwd=str(lean_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        **_hidden_subprocess_kwargs(),
-    )
+    try:
+        proc = _run_cmd_tree_safe(
+            [lean_exe, "--stdin"],
+            cwd=lean_dir,
+            env=env,
+            input_text=WARMUP_LEAN_SOURCE,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"[fast_check] 预热超时 (>120s)，已强杀 lean 进程树。", file=sys.stderr)
+        return 124
     cost = time.monotonic() - t0
     if proc.returncode != 0:
         err = ((proc.stderr or proc.stdout).strip().splitlines() or ["unknown error"])[0]
@@ -847,10 +1072,16 @@ def main() -> int:
         action="store_true",
         help="跳过官方 lean_guard 静态守卫（仅做内核类型检查与公理审计）",
     )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=DEFAULT_LEAN_TIMEOUT_SECONDS,
+        help=f"单次 lean 校验最大超时秒数（默认 {DEFAULT_LEAN_TIMEOUT_SECONDS}s，超时自动强杀进程树）",
+    )
     args = parser.parse_args()
 
     if args.warmup:
-        repo_root = Path(args.repo).resolve() if args.repo else (SCRIPT_DIR / "goldbach-work")
+        repo_root = Path(args.repo).resolve() if args.repo else MAIN_REPO_ROOT
         return run_warmup(repo_root)
 
     if not args.lean_file:
@@ -884,7 +1115,13 @@ def main() -> int:
 
     # 3. 区分槽位本地 Conjectures.* 模块与主仓库只读 GRH 共享库（严禁在槽位内 lake build Main）
     slot_local_mods, shared_grh_mods = classify_local_imports(source_text)
-    reused_main_local = ensure_local_import_oleans(lean_dir, slot_local_mods, shared_grh_mods=shared_grh_mods)
+    lean_timeout = max(30, int(args.timeout or DEFAULT_LEAN_TIMEOUT_SECONDS))
+    reused_main_local = ensure_local_import_oleans(
+        lean_dir,
+        slot_local_mods,
+        shared_grh_mods=shared_grh_mods,
+        lean_timeout=lean_timeout,
+    )
 
     # 4. 组装 stdin 内容（单次 lean.exe 进程内同时完成类型检查 + #print axioms；统一 LF 防止 Windows CRLF 报错）
     payload = source_text.replace("\r\n", "\n")
@@ -905,17 +1142,17 @@ def main() -> int:
 
     t_lean = time.monotonic()
     threads = _recommended_lean_threads()
-    proc = subprocess.run(
-        [lean_exe, "-j", str(threads), "--stdin"],
-        input=payload,
-        cwd=str(lean_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **_hidden_subprocess_kwargs(),
-    )
+    try:
+        proc = _run_cmd_tree_safe(
+            [lean_exe, "-j", str(threads), "--stdin"],
+            cwd=lean_dir,
+            env=env,
+            input_text=payload,
+            timeout=lean_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"[fast_check] 校验超时 (>{lean_timeout}s)，已强杀 lean 进程树。", file=sys.stderr)
+        return 124
     lean_cost = time.monotonic() - t_lean
     total_cost = time.monotonic() - t0
 
@@ -944,7 +1181,7 @@ def main() -> int:
             f"axioms={axioms} | lean={lean_cost:.2f}s | total={total_cost:.2f}s"
         )
     else:
-        print(f"FAST_CHECK_OK | guard=PASS | lean={lean_cost:.2f}s | total={total_cost:.2f}s")
+        print(f"FAST_CHECK_OK | guard=PASS | axioms=SKIPPED | lean={lean_cost:.2f}s | total={total_cost:.2f}s")
     return 0
 
 

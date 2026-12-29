@@ -2,13 +2,18 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" id="metaThemeColor" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" id="metaAppleStatusStyle" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Watch Console" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <title>Goldbach Watch Console</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
   <style>
     :root {
       color-scheme: light;
@@ -104,6 +109,8 @@
       margin: 0;
       padding: 0;
       min-height: 100%;
+      max-width: 100%;
+      overflow-x: clip;
       background: var(--bg);
       color: var(--text);
       font-family: var(--font-sans);
@@ -265,7 +272,7 @@
       height: 26px;
       padding: 0 2px;
       border-radius: 999px;
-      background: var(--surface-2);
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
       color: var(--text);
       transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
@@ -283,7 +290,7 @@
       border: none;
       border-radius: 999px;
       background: transparent;
-      color: var(--text-sub);
+      color: var(--text-secondary);
       cursor: pointer;
       flex-shrink: 0;
       transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
@@ -490,8 +497,8 @@
       padding: 0 8px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
-      color: var(--text-sub);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
       font-family: inherit;
       font-size: 11px;
       font-weight: 600;
@@ -528,7 +535,7 @@
       padding: 1px 6px;
       border-radius: 999px;
       border: 1px solid var(--border);
-      background: var(--surface-2);
+      background: var(--surface-subtle);
       color: var(--text-muted);
       white-space: nowrap;
     }
@@ -565,9 +572,6 @@
     @keyframes pulse-ring {
       0% { transform: scale(0.7); opacity: 0.7; }
       80%, 100% { transform: scale(1.9); opacity: 0; }
-    }
-    @keyframes spin {
-      to { transform: rotate(360deg); }
     }
     .spin { animation: spin 0.9s linear infinite; }
 
@@ -653,6 +657,9 @@
       border-radius: var(--radius-lg);
       box-shadow: var(--shadow-card);
       transition: background-color 0.2s ease, border-color 0.2s ease;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
     .card-hd {
       padding: 13px 16px 11px;
@@ -1048,12 +1055,127 @@
       padding: 4px 9px;
       font-size: 12px;
     }
-    .queue-add-bar .select {
+    .wb-select-wrap {
+      position: relative;
       flex: 0 0 auto;
-      width: 108px;
+      width: 112px;
+    }
+    .wb-select-trigger {
+      width: 100%;
       height: 30px;
-      padding: 3px 22px 3px 8px;
+      padding: 0 8px 0 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
       font-size: 11.5px;
+      font-weight: 550;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .wb-select-trigger:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .wb-select-trigger[aria-expanded="true"],
+    .wb-select-trigger:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .wb-select-trigger:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .wb-select-label {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wb-select-chev {
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: transform 0.16s ease, color 0.15s ease;
+    }
+    .wb-select-trigger[aria-expanded="true"] .wb-select-chev {
+      transform: rotate(180deg);
+      color: var(--accent);
+    }
+    .wb-select-menu {
+      position: absolute;
+      right: 0;
+      left: auto;
+      bottom: calc(100% + 6px);
+      top: auto;
+      z-index: 85;
+      min-width: 176px;
+      max-height: 268px;
+      overflow-y: auto;
+      padding: 5px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      transform: translateY(5px) scale(0.985);
+      pointer-events: none;
+      transition: opacity 0.15s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .wb-select-menu.open-down {
+      top: calc(100% + 6px);
+      bottom: auto;
+      transform: translateY(-5px) scale(0.985);
+    }
+    .wb-select-menu.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+    .wb-select-opt {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6.5px 9px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 550;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 0.12s ease, color 0.12s ease;
+    }
+    .wb-select-opt:hover {
+      background: var(--surface-hover);
+    }
+    .wb-select-opt.selected {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 650;
+    }
+    .wb-select-opt-name {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .wb-select-divider {
+      height: 1px;
+      margin: 4px 6px;
+      background: var(--border);
     }
     .queue-add-bar .btn {
       flex: 0 0 auto;
@@ -1126,7 +1248,7 @@
       border-color: var(--accent);
     }
     .btn-dispatch:disabled {
-      background: var(--surface-2);
+      background: var(--surface-subtle);
       color: var(--text-muted);
       border-color: var(--border);
       opacity: 0.62;
@@ -1376,6 +1498,11 @@
     .log-stream {
       height: 380px;
       overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior-y: contain;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       background: var(--log-bg);
       padding: 10px 14px;
       font-family: var(--font-mono);
@@ -1387,12 +1514,24 @@
       gap: 10px;
       padding: 2.5px 6px;
       border-radius: 5px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
       word-break: break-word;
     }
     .log-line:hover { background: var(--surface-hover); }
     .log-ts { color: var(--text-muted); flex-shrink: 0; user-select: none; }
-    .log-msg { flex: 1; color: var(--text); }
+    .log-msg {
+      flex: 1;
+      min-width: 0;
+      max-width: 100%;
+      color: var(--text);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
     .log-line.lvl-error .log-msg { color: var(--rose); }
     .log-line.lvl-warn .log-msg { color: var(--amber); }
     .log-line.lvl-success .log-msg { color: var(--emerald); }
@@ -1417,7 +1556,11 @@
       padding: 3px 8px;
       border-left: 2px solid transparent;
       border-radius: 0 5px 5px 0;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
       word-break: break-word;
       margin-bottom: 2px;
     }
@@ -1554,6 +1697,10 @@
     .toggle-row-sub { font-size: 11px; color: var(--text-muted); }
 
     /* Modal */
+    html.modal-open,
+    body.modal-open {
+      overflow: hidden;
+    }
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -1563,11 +1710,16 @@
       align-items: center;
       justify-content: center;
       padding: 16px;
+      overscroll-behavior: contain;
     }
     .modal-backdrop.open { display: flex; }
     .modal-backdrop.confirm-modal-backdrop { z-index: 210; }
     .modal {
       width: min(420px, 94vw);
+      max-height: 88vh;
+      max-height: min(88vh, 88dvh);
+      display: flex;
+      flex-direction: column;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
@@ -1575,26 +1727,33 @@
       overflow: hidden;
     }
     .modal-hd {
-      padding: 15px 18px 10px;
+      padding: 14px 18px 10px;
       font-size: 15px;
       font-weight: 700;
       display: flex;
       align-items: center;
       gap: 8px;
+      flex-shrink: 0;
     }
     .modal-bd {
       padding: 4px 18px 16px;
       font-size: 13px;
       color: var(--text-secondary);
       line-height: 1.6;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
     }
     .modal-ft {
-      padding: 12px 18px;
+      padding: 11px 18px;
       border-top: 1px solid var(--border);
       background: var(--surface-subtle);
       display: flex;
       justify-content: flex-end;
       gap: 8px;
+      flex-shrink: 0;
     }
     .update-modal { width: min(520px, 94vw); }
     .update-ver-row {
@@ -1625,7 +1784,7 @@
       border: 1px solid var(--border);
       font-size: 12.5px;
       line-height: 1.65;
-      color: var(--text-primary);
+      color: var(--text);
       white-space: pre-wrap;
       word-break: break-word;
     }
@@ -1645,7 +1804,7 @@
       border-radius: 999px;
       border: 1px solid var(--border);
       background: var(--surface);
-      color: var(--text-primary);
+      color: var(--text);
       font-size: 12.5px;
       font-weight: 500;
       cursor: pointer;
@@ -1656,7 +1815,7 @@
     .gh-account-btn:hover {
       background: var(--surface-hover);
       border-color: var(--border-strong);
-      box-shadow: var(--shadow-xs);
+      box-shadow: var(--shadow-sm);
     }
     .gh-account-btn.unbound {
       padding: 0 12px;
@@ -1724,20 +1883,44 @@
       align-items: center;
       gap: 6px;
       height: 32px;
-      padding: 0 10px;
+      padding: 0 11px;
       border-radius: 999px;
-      border: 1px solid var(--amber-border, var(--border));
-      background: var(--amber-soft);
-      color: var(--amber);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: #6B4423;
       font-size: 12px;
       font-weight: 600;
       cursor: pointer;
       white-space: nowrap;
-      transition: background 0.16s ease, border-color 0.16s ease;
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .user-tier-pill::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      flex: 0 0 6px;
+      background: linear-gradient(135deg, #D97706, #F59E0B);
+      box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.14);
     }
     .user-tier-pill:hover {
-      border-color: var(--amber);
-      filter: brightness(0.98);
+      background: var(--surface-hover);
+      border-color: rgba(180, 120, 48, 0.38);
+      box-shadow: var(--shadow-sm);
+    }
+    [data-theme="dark"] .user-tier-pill {
+      background: var(--surface);
+      border-color: rgba(243, 210, 145, 0.24);
+      color: #F3E5C8;
+    }
+    [data-theme="dark"] .user-tier-pill::before {
+      background: linear-gradient(135deg, #F6D899, #DFAD59);
+      box-shadow: 0 0 7px rgba(243, 210, 145, 0.38);
+    }
+    [data-theme="dark"] .user-tier-pill:hover {
+      background: var(--surface-hover);
+      border-color: rgba(243, 210, 145, 0.45);
+      color: #FCF2DF;
     }
     /* Scoring Tier Modal */
     .tier-modal { width: min(560px, 95vw); }
@@ -1759,7 +1942,7 @@
     .tier-hero-pts {
       font-size: 24px;
       font-weight: 700;
-      color: var(--text-primary);
+      color: var(--text);
       line-height: 1.2;
     }
     .tier-hero-pts small {
@@ -1823,7 +2006,7 @@
     .tier-table td {
       padding: 9px 10px;
       border-bottom: 1px solid var(--border);
-      color: var(--text-primary);
+      color: var(--text);
       white-space: nowrap;
     }
     .tier-table tr:last-child td { border-bottom: none; }
@@ -1857,7 +2040,7 @@
     .gh-profile-name {
       font-size: 15px;
       font-weight: 600;
-      color: var(--text-primary);
+      color: var(--text);
       display: flex;
       align-items: center;
       gap: 8px;
@@ -1921,7 +2104,7 @@
     .gh-device-title {
       font-size: 13px;
       font-weight: 600;
-      color: var(--text-primary);
+      color: var(--text);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -1989,7 +2172,7 @@
     .update-overlay-title {
       font-size: 15px;
       font-weight: 700;
-      color: var(--text-primary);
+      color: var(--text);
       margin-bottom: 6px;
     }
     .update-overlay-sub {
@@ -2033,6 +2216,320 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
+    /* Remote Access Controls & Modal */
+    .remote-mode-badge {
+      display: none;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 650;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--violet-soft);
+      color: var(--violet);
+      border: 1px solid var(--violet-border);
+      white-space: nowrap;
+    }
+    html[data-is-remote="1"] .remote-mode-badge { display: inline-flex; }
+    html[data-is-remote="1"] #btnShutdown,
+    html[data-is-remote="1"] #btnRemoteAccess,
+    html[data-is-remote="1"] #btnUpdateBadge,
+    html[data-is-remote="1"] #btnApplyHotUpdate,
+    html[data-is-remote="1"] #btnGhLogout,
+    html[data-is-remote="1"] #btnGhBindNew,
+    html[data-is-remote="1"] #btnGhSyncWorker,
+    html[data-is-remote="1"] [data-gh-switch] { display: none !important; }
+    html:not([data-is-remote="1"]) #btnRemoteLogout { display: none !important; }
+    .remote-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--slate);
+      flex-shrink: 0;
+    }
+    .remote-dot.live { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-soft); }
+    .remote-dot.starting { background: var(--amber); }
+    .remote-dot.err { background: var(--rose); }
+    .remote-modal { width: min(560px, 95vw); }
+    .remote-status-card {
+      padding: 10px 13px;
+      border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .remote-client-status {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-all;
+    }
+    .remote-status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .remote-url-box {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--emerald-border);
+    }
+    .remote-url-text {
+      flex: 1;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--emerald);
+      word-break: break-all;
+      text-decoration: none;
+    }
+    .remote-gen-pw-box {
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      background: var(--amber-soft);
+      border: 1px solid var(--amber-border);
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .remote-gen-pw-code {
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 750;
+      letter-spacing: 0.06em;
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px dashed var(--amber);
+      display: inline-block;
+    }
+    .remote-install-box {
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--rose-soft);
+      border: 1px solid var(--rose-border);
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+    .remote-install-cmd {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+      padding: 6px 9px;
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text);
+      word-break: break-all;
+    }
+    .remote-field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .form-field > label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .remote-enable-row {
+      margin: 0;
+      padding: 8px 11px;
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .remote-enable-row:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .remote-enable-row:has(#remoteEnabledToggle:checked) {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+    .remote-switch {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
+    }
+    .remote-switch-input {
+      position: absolute;
+      opacity: 0;
+      width: 42px;
+      height: 24px;
+      margin: 0;
+      cursor: pointer;
+    }
+    .remote-switch-track {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      border-radius: 999px;
+      background: #CBD5E1;
+      box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.14);
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+      display: inline-block;
+    }
+    [data-theme="dark"] .remote-switch-track {
+      background: #334155;
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+    .remote-switch-thumb {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.24), 0 1px 1px rgba(15, 23, 42, 0.12);
+      transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .remote-switch-input:checked + .remote-switch-track {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      box-shadow: 0 3px 10px -2px rgba(79, 70, 229, 0.48);
+    }
+    .remote-switch-input:checked + .remote-switch-track .remote-switch-thumb {
+      transform: translateX(18px);
+      box-shadow: 0 2px 5px rgba(15, 23, 42, 0.28);
+    }
+    .remote-switch-input:focus-visible + .remote-switch-track {
+      box-shadow: 0 0 0 3px var(--accent-soft), 0 0 0 1px var(--accent);
+    }
+    .remote-inline-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .remote-inline-row .input { flex: 1; min-width: 0; }
+    .remote-mode-cards {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .remote-mode-card {
+      width: 100%;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 7px 10px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .remote-mode-card:hover {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .remote-mode-card:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2.5px var(--accent-soft);
+    }
+    .remote-mode-card.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-border);
+    }
+    .remote-mode-radio {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface);
+      flex-shrink: 0;
+      margin-top: 2px;
+      position: relative;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .remote-mode-card.active .remote-mode-radio {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+    .remote-mode-card.active .remote-mode-radio::after {
+      content: "";
+      position: absolute;
+      inset: 3.5px;
+      border-radius: 50%;
+      background: #fff;
+    }
+    .remote-mode-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .remote-mode-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--text);
+      line-height: 1.35;
+    }
+    .remote-mode-card.active .remote-mode-head {
+      color: var(--accent);
+    }
+    .remote-mode-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--emerald-soft);
+      color: var(--emerald);
+      border: 1px solid var(--emerald-border);
+      line-height: 1.4;
+    }
+    .remote-mode-desc {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+    .remote-mode-card.active .remote-mode-desc {
+      color: var(--text-secondary);
+    }
+
     /* Responsive */
     @media (max-width: 1179px) {
       .workspace-grid {
@@ -2050,13 +2547,216 @@
     @media (max-width: 820px) {
       .prewarm-grid { grid-template-columns: 1fr; }
     }
-    @media (max-width: 720px) {
-      .container { padding: 12px; }
-      .topbar-inner { padding: 10px 12px; }
-      .quota-groups { grid-template-columns: 1fr; }
-      .desks-grid { grid-template-columns: 1fr; }
-      .form-grid-2 { grid-template-columns: 1fr; }
-      .popover-menu { left: auto; right: 0; max-width: calc(100vw - 24px); }
+    @media (max-width: 768px) {
+      html, body {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+        overflow-x: clip;
+      }
+      .topbar {
+        position: static;
+        top: auto;
+        width: 100%;
+        max-width: 100%;
+        background: var(--surface);
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        padding-top: env(safe-area-inset-top, 0px);
+      }
+      .topbar-inner {
+        padding: 8px 10px;
+        gap: 7px;
+        align-items: stretch;
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+      .brand-group {
+        width: 100%;
+        min-width: 0;
+        gap: 6px;
+      }
+      .brand-title {
+        font-size: 13.5px;
+        gap: 5px;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+      .status-strip {
+        width: 100%;
+        min-width: 0;
+        gap: 5px;
+      }
+      .status-strip .pill {
+        padding: 3px 8px;
+        font-size: 11.5px;
+      }
+      .model-quick-pill {
+        max-width: 100%;
+        min-width: 0;
+        flex-wrap: nowrap;
+      }
+      .actions-group {
+        width: 100%;
+        min-width: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .actions-group .btn,
+      .actions-group .user-tier-pill,
+      .actions-group .gh-account-btn {
+        min-height: 32px;
+        padding: 5px 9px;
+        font-size: 12px;
+      }
+      .container {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+        overflow-x: clip;
+        padding: 10px 10px calc(20px + env(safe-area-inset-bottom));
+        gap: 12px;
+        box-sizing: border-box;
+      }
+      .workspace-grid > *,
+      .metrics-top-grid > *,
+      .prewarm-grid > *,
+      .slots-grid > *,
+      .right-column,
+      .card,
+      .card-hd,
+      .card-bd,
+      .tab-pane,
+      .panel-toolbar,
+      .toolbar-left,
+      .toolbar-right,
+      .tab-pills,
+      .log-stream,
+      .log-line,
+      .log-msg,
+      .task-log-row {
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+      .card-hd {
+        padding: 10px 12px;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .card-meta {
+        white-space: normal;
+        flex-wrap: wrap;
+      }
+      .card-bd {
+        padding: 11px;
+      }
+      .tab-pills {
+        display: flex;
+        flex-wrap: wrap;
+        width: 100%;
+      }
+      .tab-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+        padding: 5px 8px;
+        font-size: 12px;
+      }
+      .panel-toolbar {
+        padding: 8px 10px;
+        gap: 7px;
+      }
+      .toolbar-left,
+      .toolbar-right {
+        width: 100%;
+        gap: 6px;
+      }
+      #logSearchInput,
+      #histSearchInput,
+      #taskLogSelect {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+      }
+      .log-stream {
+        padding: 8px 10px;
+        font-size: 11.5px;
+      }
+      .log-line {
+        gap: 6px;
+        padding: 2.5px 4px;
+      }
+      .slots-grid {
+        grid-template-columns: 1fr;
+      }
+      .quota-groups {
+        grid-template-columns: 1fr;
+      }
+      .kpi-row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .kpi-box {
+        padding: 8px 9px;
+      }
+      .kpi-num {
+        font-size: 18px;
+      }
+      .desks-grid {
+        grid-template-columns: 1fr;
+      }
+      .form-grid-2 {
+        grid-template-columns: 1fr;
+      }
+      .queue-add-bar {
+        flex-wrap: wrap;
+      }
+      .queue-add-bar .input {
+        flex: 1 1 100%;
+        min-height: 38px;
+        font-size: 15px;
+      }
+      .queue-add-bar .wb-select-wrap {
+        flex: 1 1 auto;
+        width: auto;
+      }
+      .queue-add-bar .wb-select-trigger {
+        height: 38px;
+        min-height: 38px;
+        font-size: 13px;
+      }
+      .queue-add-bar .wb-select-menu {
+        left: 0;
+        right: auto;
+        min-width: 100%;
+      }
+      .queue-add-bar .btn {
+        min-height: 38px;
+        padding: 0 14px;
+      }
+      .drawer {
+        width: 100vw;
+        max-width: 100vw;
+      }
+      .modal {
+        width: calc(100vw - 20px);
+        max-width: calc(100vw - 20px);
+        max-height: calc(100dvh - 24px);
+      }
+      .popover-menu {
+        left: 0;
+        right: auto;
+        max-width: calc(100vw - 24px);
+      }
+      .remote-inline-row {
+        flex-wrap: wrap;
+      }
+    }
+    @media (display-mode: standalone) {
+      .topbar {
+        padding-top: calc(env(safe-area-inset-top, 0px) + 20px);
+      }
     }
   </style>
 </head>
@@ -2074,7 +2774,8 @@
         </div>
         <div class="brand-title">
           <span>Goldbach Watch Console</span>
-          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v2.0.3</button>
+          <button id="btnVersionBadge" class="ver-tag tabular" type="button" title="查看版本信息与检查更新">v--</button>
+          <span id="remoteModeBadge" class="remote-mode-badge" title="当前通过远程加密连接访问，已自动禁用高危关机与远程配置入口">远程模式</span>
           <button id="btnUpdateBadge" class="update-pill tabular" type="button" style="display:none;" title="点击查看新版本详情并一键无感更新">
             <span class="dot dot-pulse"></span>
             <span id="updateBadgeText">发现新版本</span>
@@ -2138,7 +2839,16 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
           <span>绑定 GitHub</span>
         </button>
+        <button id="btnRemoteAccess" class="btn" type="button" title="开启或配置手机远程监控与 Cloudflare Tunnel 公网穿透">
+          <span id="remoteBtnDot" class="remote-dot"></span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+          <span id="btnRemoteAccessText">远程监控</span>
+        </button>
         <button id="btnTheme" class="btn btn-icon" type="button" title="切换主题模式（浅色 / 深色 / 自动日夜）" aria-label="切换主题模式（浅色、深色、按时间自动）"></button>
+        <button id="btnRemoteLogout" class="btn btn-rose-ghost" type="button" title="仅退出当前手机远程登录，不影响电脑运行">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></svg>
+          <span>锁定退出</span>
+        </button>
         <button id="btnShutdown" class="btn btn-rose-ghost" type="button" title="安全停止所有攻关进程并退出本地服务">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
           <span>彻底退出</span>
@@ -2312,9 +3022,14 @@
           <div class="card-bd">
             <form id="queueManualAddForm" class="queue-add-bar" autocomplete="off">
               <input id="inputManualTaskId" class="input mono" type="text" placeholder="输入题目代号，如 L-goldbach-..." aria-label="输入题目代号" />
-              <select id="selectManualWorkbench" class="select" aria-label="选择研究台" title="默认按题号前缀自动识别研究台">
-                <option value="">自动识别</option>
-              </select>
+              <div id="manualWorkbenchSelectWrap" class="wb-select-wrap">
+                <input id="selectManualWorkbench" type="hidden" value="" />
+                <button id="btnManualWorkbench" class="wb-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="选择研究台" title="默认按题号前缀自动识别研究台">
+                  <span id="manualWorkbenchLabel" class="wb-select-label">自动识别</span>
+                  <svg class="wb-select-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+                <div id="manualWorkbenchMenu" class="wb-select-menu" role="listbox" aria-label="选择研究台"></div>
+              </div>
               <button id="btnManualQueueAdd" class="btn btn-sm btn-primary" type="submit">加入排队</button>
             </form>
             <div id="queueList" class="queue-list"></div>
@@ -2641,7 +3356,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.1.0</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.1.1</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -2727,6 +3442,149 @@
     </div>
   </div>
 
+  <!-- Remote Mobile Monitoring Modal (Local Only) -->
+  <div id="remoteModalBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="remoteModalTitle">
+    <div class="modal remote-modal">
+      <div class="modal-hd" style="justify-content:space-between;">
+        <span id="remoteModalTitle" style="display:inline-flex;align-items:center;gap:8px;">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+          <span>远程手机监控与公网穿透</span>
+        </span>
+        <button id="btnCloseRemoteModal" class="btn btn-sm" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="modal-bd">
+        <div class="remote-status-card">
+          <div class="remote-status-row">
+            <span style="font-weight:650;font-size:13px;">当前状态</span>
+            <span id="remotePhasePill" class="pill pill-slate">未开启</span>
+          </div>
+          <div id="remoteCfStatusLine" class="remote-client-status">正在检测本机穿透客户端...</div>
+          <div id="remoteInstallGuide" class="remote-install-box" style="display:none;">
+            <div id="remoteInstallDesc">未检测到本机穿透客户端，请运行以下命令安装，或将可执行文件放入项目 <code>tools/</code> 目录后重新开启：</div>
+            <div class="remote-install-cmd">
+              <code id="remoteInstallCmd">winget install Ngrok.Ngrok</code>
+              <button id="btnCopyCfInstall" class="btn btn-sm" type="button">复制命令</button>
+            </div>
+          </div>
+          <div id="remoteUrlWrap" style="display:none;">
+            <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">手机访问地址（无需 VPN，Safari 打开后可「添加到主屏幕」）：</div>
+            <div class="remote-url-box">
+              <a id="remotePublicUrlLink" class="remote-url-text" href="#" target="_blank" rel="noopener"></a>
+              <button id="btnCopyRemoteUrl" class="btn btn-sm btn-primary" type="button">复制网址</button>
+            </div>
+          </div>
+          <div id="remoteErrLine" style="display:none;font-size:12px;color:var(--rose);line-height:1.45;overflow-wrap:anywhere;word-break:break-word;"></div>
+        </div>
+
+        <div id="remoteGenPwBox" class="remote-gen-pw-box" style="display:none;">
+          <div style="font-size:12.5px;font-weight:650;color:var(--amber);">已自动生成高强度远程访问密码（仅展示这一次，请立即保存）：</div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <code id="remoteGenPwValue" class="remote-gen-pw-code"></code>
+            <button id="btnCopyGenPw" class="btn btn-sm" type="button">复制密码</button>
+          </div>
+        </div>
+
+        <div class="remote-field-group">
+          <label class="toggle-row remote-enable-row" for="remoteEnabledToggle">
+            <div class="toggle-row-text">
+              <span class="toggle-row-label">启用远程手机监控</span>
+              <span class="toggle-row-sub">开启后本机仍免密直连，所有经隧道或反代进入的远程访问均需密码认证</span>
+            </div>
+            <span class="remote-switch">
+              <input id="remoteEnabledToggle" class="remote-switch-input" type="checkbox" role="switch" />
+              <span class="remote-switch-track" aria-hidden="true">
+                <span class="remote-switch-thumb"></span>
+              </span>
+            </span>
+          </label>
+
+          <div class="form-field">
+            <label id="remoteTunnelModeLabel">公网穿透模式</label>
+            <input id="remoteTunnelMode" type="hidden" value="quick" />
+            <div id="remoteModeCards" class="remote-mode-cards" role="radiogroup" aria-labelledby="remoteTunnelModeLabel">
+              <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="ngrok">
+                <span class="remote-mode-radio" aria-hidden="true"></span>
+                <span class="remote-mode-body">
+                  <span class="remote-mode-head">
+                    <span>ngrok 固定域名（推荐 · 自动静默拉起）</span>
+                    <span class="remote-mode-tag">推荐</span>
+                  </span>
+                  <span class="remote-mode-desc">控制台内置无黑框自动拉起 ngrok 并绑定个人固定域名，退出时自动回收进程</span>
+                </span>
+              </button>
+              <button class="remote-mode-card active" type="button" role="radio" aria-checked="true" data-mode="quick">
+                <span class="remote-mode-radio" aria-hidden="true"></span>
+                <span class="remote-mode-body">
+                  <span class="remote-mode-head">
+                    <span>一键免账号 Cloudflare 临时链接</span>
+                  </span>
+                  <span class="remote-mode-desc">开箱即用，自动分配 HTTPS 公网地址，无需域名或 Cloudflare 账号</span>
+                </span>
+              </button>
+              <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="token">
+                <span class="remote-mode-radio" aria-hidden="true"></span>
+                <span class="remote-mode-body">
+                  <span class="remote-mode-head">
+                    <span>Cloudflare 固定域名 Tunnel Token</span>
+                  </span>
+                  <span class="remote-mode-desc">绑定自有域名与 Tunnel Token，获得永久不变的固定手机访问网址</span>
+                </span>
+              </button>
+              <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="external">
+                <span class="remote-mode-radio" aria-hidden="true"></span>
+                <span class="remote-mode-body">
+                  <span class="remote-mode-head">
+                    <span>仅开放远程鉴权（自建反代模式）</span>
+                  </span>
+                  <span class="remote-mode-desc">不拉起内置穿透，配合自配 frp / Caddy / 手动反向代理使用</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div id="remoteNgrokDomainField" class="form-field" style="display:none;">
+            <label for="remoteNgrokDomain">ngrok 固定域名 <span style="font-weight:500;color:var(--text-muted);">（仅存本机 remote_config.json，不入 Git）</span></label>
+            <input id="remoteNgrokDomain" class="input mono" type="text" placeholder="https://your-domain.ngrok-free.dev" autocomplete="off" />
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">首次使用请先在本机命令行执行一次 <code>ngrok config add-authtoken &lt;你的Token&gt;</code>；开启后控制台将自动静默拉起。</div>
+          </div>
+
+          <div id="remoteTokenField" class="form-field" style="display:none;">
+            <label for="remoteTunnelToken">Cloudflare Tunnel Token <span id="remoteTokenStatusTag" style="font-weight:500;color:var(--text-muted);"></span></label>
+            <div class="remote-inline-row">
+              <input id="remoteTunnelToken" class="input mono" type="password" placeholder="留空保持不变；输入新 Token 将安全保存于本地" autocomplete="off" />
+              <button id="btnClearRemoteToken" class="btn btn-sm" type="button" style="display:none;">清除</button>
+            </div>
+          </div>
+
+          <div id="remoteCustomUrlField" class="form-field" style="display:none;">
+            <label for="remoteCustomUrl">固定公网访问地址（可选，仅用于界面展示与一键复制）</label>
+            <input id="remoteCustomUrl" class="input mono" type="url" placeholder="https://console.example.com" autocomplete="off" />
+          </div>
+
+          <div class="form-field">
+            <label for="remotePasswordInput">远程访问密码 <span id="remotePwStatusTag" style="font-weight:500;color:var(--text-muted);"></span></label>
+            <div class="remote-inline-row">
+              <input id="remotePasswordInput" class="input" type="password" placeholder="留空保持原密码（首次开启未填将自动生成随机口令）" autocomplete="new-password" />
+              <button id="btnRegenRemotePw" class="btn btn-sm" type="button" title="立即生成新的 12 位随机口令并吊销旧远程会话">随机重置</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="update-safe-tip" style="margin-top:12px;">安全护栏：远程配置仅存本机 <code>remote_config.json</code>（已加入 <code>.gitignore</code>，密码仅存 PBKDF2 哈希，Token 永不回传前端）；连续输错 5 次锁定 60 秒；远程会话物理禁止「彻底退出」与修改远程设置。</div>
+      </div>
+      <div class="modal-ft" style="justify-content:space-between;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;">
+          <button id="btnRemoteRefresh" class="btn btn-sm" type="button">刷新状态</button>
+          <button id="btnRemoteRestartTunnel" class="btn btn-sm" type="button" style="display:none;">重连穿透</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button id="btnRemoteCancel" class="btn btn-sm" type="button">关闭</button>
+          <button id="btnRemoteSave" class="btn btn-primary btn-sm" type="button">保存并应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Hot-Update Restarting Overlay -->
   <div id="updateOverlay" class="update-overlay" role="alertdialog" aria-modal="true">
     <div class="update-overlay-card">
@@ -2774,13 +3632,13 @@
         },
       ];
       const EFFORT_OPTIONS = [
-        { value: "", label: "默认 (High)", shortLabel: "默认 (High)" },
-        { value: "low", label: "Low", shortLabel: "Low" },
-        { value: "medium", label: "Medium", shortLabel: "Medium" },
-        { value: "high", label: "High", shortLabel: "High" },
-        { value: "xhigh", label: "XHigh", shortLabel: "XHigh" },
-        { value: "max", label: "Max", shortLabel: "Max" },
-        { value: "none", label: "None", shortLabel: "None" },
+        { value: "", label: "默认 (High)" },
+        { value: "low", label: "Low" },
+        { value: "medium", label: "Medium" },
+        { value: "high", label: "High" },
+        { value: "xhigh", label: "XHigh" },
+        { value: "max", label: "Max" },
+        { value: "none", label: "None" },
       ];
       const EFFORT_LABEL_MAP = {
         low: "Low",
@@ -2790,6 +3648,8 @@
         max: "Max",
         none: "None",
       };
+      const MAX_TASK_LOG_LINES = 1200;
+      const MAX_TASK_LOG_BATCHES = 6;
 
       const app = {
         state: null,
@@ -2804,22 +3664,43 @@
         sseConnected: false,
         sseRetryMs: 1200,
         sseRetryTimer: null,
+        lastSseEventAt: Date.now(),
+        lastResumeHealMs: 0,
+        hiddenSinceMs: 0,
         shuttingDown: false,
         syncWallMs: Date.now(),
+        scanSyncMs: Date.now(),
+        prewarmSyncMs: Date.now(),
+        rateLimitSyncMs: Date.now(),
         serverClockOffsetSec: 0,
         taskLogFile: "",
         taskLogOffset: 0,
         taskLogTimer: null,
         taskLogBusy: false,
+        taskLogReqSeq: 0,
+        taskLogAbort: null,
         modalAction: null,
         quotaLoading: false,
         modelsRefreshing: false,
         quickModelBusy: false,
         slotStepBusy: false,
+        ghActionBusy: false,
+        updateChecking: false,
+        updateApplying: false,
+        manualQueueAdding: false,
         openPopoverName: null,
         dispatchMenuTarget: null,
         dispatchingKey: "",
         resubmitBusyTid: "",
+        isRemote: document.documentElement.getAttribute("data-is-remote") === "1",
+        remoteBusy: false,
+        remoteRedirecting: false,
+        _lastRlRenderKey: "",
+        _lastRlTickMs: 0,
+        _lastGhBadgeSig: "",
+        _lastSlotsSig: "",
+        _lastQueueSig: "",
+        _lastDesksSig: "",
       };
 
       const $ = (id) => document.getElementById(id);
@@ -2902,16 +3783,14 @@
 
       function getActiveModelIndex() {
         const aliasMap = new Map();
-        const presetSet = new Set();
         for (const grp of getActiveModelGroups()) {
           for (const it of grp.items) {
-            presetSet.add(it.value);
             for (const al of it.aliases) {
               aliasMap.set(al.toLowerCase(), it);
             }
           }
         }
-        return { aliasMap, presetSet };
+        return { aliasMap };
       }
 
       function formatEffortLabel(effort, { allowDefault = false } = {}) {
@@ -2985,6 +3864,25 @@
           .replace(/'/g, "&#39;");
       }
 
+      function safeNum(val, fallback = 0) {
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      }
+
+      function safeHttpUrl(raw, { httpsOnly = false } = {}) {
+        const s = String(raw || "").trim();
+        if (!s) return "";
+        try {
+          const u = new URL(s);
+          if (httpsOnly) {
+            return u.protocol === "https:" ? u.href : "";
+          }
+          return (u.protocol === "https:" || u.protocol === "http:") ? u.href : "";
+        } catch {
+          return "";
+        }
+      }
+
       function fmtDuration(sec) {
         if (sec == null || Number.isNaN(Number(sec))) return "--";
         const s = Math.max(0, Math.floor(Number(sec)));
@@ -3029,6 +3927,10 @@
 
       function toast(message, type = "info", durationMs = 3600) {
         const stack = $("toastStack");
+        if (!stack) return;
+        while (stack.children.length >= 5) {
+          stack.firstElementChild.remove();
+        }
         const el = document.createElement("div");
         el.className = `toast t-${type}`;
         el.innerHTML = `<div style="flex:1;line-height:1.45;">${escHtml(message)}</div>`;
@@ -3041,8 +3943,55 @@
         }, durationMs);
       }
 
-      async function apiRequest(path, { method = "GET", body = null } = {}) {
+      function closeSSE() {
+        if (app.sseRetryTimer) {
+          clearTimeout(app.sseRetryTimer);
+          app.sseRetryTimer = null;
+        }
+        if (app.sse) {
+          const old = app.sse;
+          app.sse = null;
+          try { old.close(); } catch {}
+        }
+        app.sseConnected = false;
+      }
+
+      function handleRemoteUnauthorized() {
+        if (app.remoteRedirecting) return;
+        app.remoteRedirecting = true;
+        closeSSE();
+        toast("远程登录会话已失效，正在返回登录页...", "warn", 2500);
+        setTimeout(() => { location.replace("/"); }, 500);
+      }
+
+      async function copyTextSafe(text) {
+        const val = String(text || "");
+        if (!val) return false;
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(val);
+            return true;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = val;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand("copy");
+          ta.remove();
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      }
+
+      async function apiRequest(path, { method = "GET", body = null, signal = undefined } = {}) {
         const opts = { method, headers: {} };
+        if (signal) opts.signal = signal;
         if (body !== null) {
           opts.headers["Content-Type"] = "application/json";
           opts.body = JSON.stringify(body);
@@ -3053,6 +4002,9 @@
           data = await resp.json();
         } catch {
           data = { ok: false, error: `HTTP ${resp.status}` };
+        }
+        if (resp.status === 401 && (app.isRemote || (data && data.auth_required))) {
+          handleRemoteUnauthorized();
         }
         return { ok: resp.ok, status: resp.status, data };
       }
@@ -3118,6 +4070,11 @@
           document.documentElement.style.colorScheme = effectiveTheme;
         } catch {}
         try {
+          const appleStyle = $("metaAppleStatusStyle");
+          if (appleStyle) appleStyle.content = "default";
+        } catch {}
+        if (app.isRemote) return;
+        try {
           fetch("/api/ui/theme", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -3172,19 +4129,31 @@
       }
 
       /* ---------- Modal ---------- */
-      function openConfirm({ title, body, confirmLabel = "确认", danger = true, onConfirm }) {
-        $("modalTitle").textContent = title;
-        $("modalBody").innerHTML = body;
+      function syncBodyModalLock() {
+        const hasOpen = Boolean(document.querySelector(".modal-backdrop.open, .drawer-backdrop.open, .update-overlay.open"));
+        document.body.classList.toggle("modal-open", hasOpen);
+        document.documentElement.classList.toggle("modal-open", hasOpen);
+      }
+
+      function openConfirm({ title, body = "", bodyHtml = "", confirmLabel = "确认", danger = true, onConfirm }) {
+        $("modalTitle").textContent = String(title || "");
+        if (bodyHtml) {
+          $("modalBody").innerHTML = bodyHtml;
+        } else {
+          $("modalBody").textContent = String(body || "");
+        }
         const btn = $("modalConfirm");
         btn.textContent = confirmLabel;
         btn.className = danger ? "btn btn-danger" : "btn btn-primary";
         app.modalAction = onConfirm;
         $("modalBackdrop").classList.add("open");
+        syncBodyModalLock();
       }
 
       function closeConfirm() {
         $("modalBackdrop").classList.remove("open");
         app.modalAction = null;
+        syncBodyModalLock();
       }
 
       /* ---------- Render Helpers ---------- */
@@ -3227,6 +4196,84 @@
         if (pop) pop.classList.remove("open");
       }
 
+      function closeManualWorkbenchMenu() {
+        const menu = $("manualWorkbenchMenu");
+        const btn = $("btnManualWorkbench");
+        if (menu) menu.classList.remove("open");
+        if (btn) btn.setAttribute("aria-expanded", "false");
+      }
+
+      function setManualWorkbenchValue(val) {
+        const nextVal = String(val || "").trim();
+        const hidden = $("selectManualWorkbench");
+        const label = $("manualWorkbenchLabel");
+        if (hidden) hidden.value = nextVal;
+        if (label) {
+          label.textContent = nextVal || "自动识别";
+          label.classList.toggle("mono", Boolean(nextVal));
+        }
+        const menu = $("manualWorkbenchMenu");
+        if (menu) {
+          menu.querySelectorAll(".wb-select-opt").forEach((opt) => {
+            const sel = String(opt.dataset.wbValue || "") === nextVal;
+            opt.classList.toggle("selected", sel);
+            opt.setAttribute("aria-selected", sel ? "true" : "false");
+            const chk = opt.querySelector(".popover-check");
+            if (chk) chk.style.visibility = sel ? "visible" : "hidden";
+          });
+        }
+      }
+
+      function renderManualWorkbenchMenu(desksList = null) {
+        const menu = $("manualWorkbenchMenu");
+        const hidden = $("selectManualWorkbench");
+        if (!menu || !hidden) return;
+        const desks = Array.isArray(desksList) ? desksList : ((app.state && app.state.desks) || []);
+        let curVal = String(hidden.value || "").trim();
+        if (curVal && desks.length && !desks.some((d) => d.problem === curVal)) {
+          curVal = "";
+          hidden.value = "";
+        }
+        const makeOpt = (val, text, isMono) => {
+          const sel = curVal === val;
+          return (
+            `<button class="wb-select-opt${sel ? " selected" : ""}" type="button" role="option" aria-selected="${sel ? "true" : "false"}" data-wb-value="${escHtml(val)}">` +
+              `<span class="wb-select-opt-name${isMono ? " mono" : ""}">${escHtml(text)}</span>` +
+              `<span style="display:inline-flex;visibility:${sel ? "visible" : "hidden"};">${CHECK_SVG}</span>` +
+            `</button>`
+          );
+        };
+        const itemsHtml = [makeOpt("", "自动识别", false)];
+        if (desks.length) {
+          itemsHtml.push(`<div class="wb-select-divider" aria-hidden="true"></div>`);
+          for (const d of desks) {
+            itemsHtml.push(makeOpt(d.problem, d.problem, true));
+          }
+        }
+        menu.innerHTML = itemsHtml.join("");
+        setManualWorkbenchValue(curVal);
+      }
+
+      function toggleManualWorkbenchMenu() {
+        const btn = $("btnManualWorkbench");
+        const menu = $("manualWorkbenchMenu");
+        if (!btn || !menu || btn.disabled) return;
+        const wasOpen = menu.classList.contains("open");
+        closePopovers();
+        if (wasOpen) return;
+        renderManualWorkbenchMenu();
+        const rect = btn.getBoundingClientRect();
+        const spaceAbove = Math.max(0, rect.top - 12);
+        const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
+        // 优先向上展开防止页面底边裁切；仅当上方空间明显不足且下方更宽裕时向下展开
+        const openDown = spaceAbove < 200 && spaceBelow > spaceAbove;
+        menu.classList.toggle("open-down", openDown);
+        const avail = openDown ? spaceBelow : spaceAbove;
+        menu.style.maxHeight = `${Math.max(130, Math.min(280, Math.floor(avail)))}px`;
+        menu.classList.add("open");
+        btn.setAttribute("aria-expanded", "true");
+      }
+
       function closePopovers() {
         app.openPopoverName = null;
         $("modelPopover").classList.remove("open");
@@ -3234,6 +4281,7 @@
         $("btnQuickModel").setAttribute("aria-expanded", "false");
         $("btnQuickEffort").setAttribute("aria-expanded", "false");
         closeQueueDispatchPopover();
+        closeManualWorkbenchMenu();
       }
 
       function togglePopover(name) {
@@ -3509,7 +4557,269 @@
         $("scanFooterMeta").textContent = `累计扫描 ${sc.scan_count || 0} 轮${sc.last_scan_at ? ` · 上轮 ${sc.last_scan_at} (${sc.last_elapsed_seconds ?? "--"}s)` : ""}`;
         renderUpdateBadge();
         renderGithubBadge();
+        renderRemoteAccessUI();
         renderNextScanTick();
+      }
+
+      /* ---------- Remote Mobile Monitoring UI (Local Control + Remote Guard) ---------- */
+      function setRemoteModeFlag(flag) {
+        const next = Boolean(flag);
+        app.isRemote = next;
+        document.documentElement.setAttribute("data-is-remote", next ? "1" : "0");
+      }
+
+      function renderRemoteAccessUI() {
+        const s = app.state || {};
+        if ("is_remote" in s) setRemoteModeFlag(Boolean(s.is_remote));
+        const r = s.remote || null;
+        const dot = $("remoteBtnDot");
+        const btn = $("btnRemoteAccess");
+        const txt = $("btnRemoteAccessText");
+        if (btn && dot && txt && r) {
+          const enabled = Boolean(r.enabled);
+          const phase = String(r.tunnel_phase || "stopped");
+          dot.className = "remote-dot";
+          if (!enabled) {
+            txt.textContent = "远程监控";
+            btn.title = "点击开启手机远程监控（支持 ngrok 固定域名与 Cloudflare Tunnel）";
+          } else if (phase === "running" || phase === "external") {
+            dot.classList.add("live");
+            txt.textContent = "远程在线";
+            btn.title = r.public_url ? `远程监控运行中：${r.public_url}` : "远程监控已开启";
+          } else if (phase === "starting") {
+            dot.classList.add("starting");
+            txt.textContent = "穿透启动中";
+            btn.title = r.tunnel_mode === "ngrok" ? "正在静默拉起 ngrok 固定域名穿透..." : "正在建立 Cloudflare Tunnel 公网链接...";
+          } else {
+            dot.classList.add("err");
+            txt.textContent = "远程异常";
+            btn.title = r.tunnel_error || "远程穿透状态异常，点击排查";
+          }
+        }
+        if ($("remoteModalBackdrop") && $("remoteModalBackdrop").classList.contains("open")) {
+          renderRemoteModal(false);
+        }
+      }
+
+      function setRemoteTunnelMode(rawMode) {
+        const mode = (rawMode === "ngrok" || rawMode === "token" || rawMode === "external") ? rawMode : "quick";
+        if ($("remoteTunnelMode")) $("remoteTunnelMode").value = mode;
+        const wrap = $("remoteModeCards");
+        if (wrap) {
+          wrap.querySelectorAll(".remote-mode-card").forEach((card) => {
+            const selected = card.dataset.mode === mode;
+            card.classList.toggle("active", selected);
+            card.setAttribute("aria-checked", selected ? "true" : "false");
+          });
+        }
+        updateRemoteModeFieldVisibility();
+        updateRemoteClientDetectUI();
+      }
+
+      function updateRemoteModeFieldVisibility() {
+        const mode = ($("remoteTunnelMode") && $("remoteTunnelMode").value) || "quick";
+        if ($("remoteNgrokDomainField")) $("remoteNgrokDomainField").style.display = mode === "ngrok" ? "flex" : "none";
+        if ($("remoteTokenField")) $("remoteTokenField").style.display = mode === "token" ? "flex" : "none";
+        if ($("remoteCustomUrlField")) $("remoteCustomUrlField").style.display = (mode === "token" || mode === "external") ? "flex" : "none";
+      }
+
+      function updateRemoteClientDetectUI() {
+        const r = (app.state && app.state.remote) || {};
+        const selectedMode = ($("remoteTunnelMode") && $("remoteTunnelMode").value) || r.tunnel_mode || "quick";
+        const statusLine = $("remoteCfStatusLine");
+        const installBox = $("remoteInstallGuide");
+        const installDesc = $("remoteInstallDesc");
+        const installCmd = $("remoteInstallCmd");
+        const activeMode = r.tunnel_mode || "quick";
+        const pidNote = (r.tunnel_pid && activeMode === selectedMode) ? ` · PID ${r.tunnel_pid}` : "";
+
+        if (selectedMode === "ngrok") {
+          if (statusLine) {
+            if (r.ngrok_installed) {
+              statusLine.textContent = `已检测到 ngrok${r.ngrok_path ? `（${r.ngrok_path}）` : ""}${pidNote}`;
+            } else {
+              statusLine.textContent = "未检测到本机 ngrok 客户端（安装后即可自动无黑框拉起固定域名）";
+            }
+          }
+          if (installBox) {
+            installBox.style.display = r.ngrok_installed ? "none" : "block";
+            if (installDesc) {
+              installDesc.innerHTML = `未检测到 <code>ngrok</code> 客户端。请运行以下命令安装，或将 <code>ngrok.exe</code> 放到项目 <code>tools/</code> 目录并完成一次 <code>ngrok config add-authtoken</code>：`;
+            }
+            if (installCmd) installCmd.textContent = r.ngrok_install_command || "winget install Ngrok.Ngrok";
+          }
+        } else if (selectedMode === "external") {
+          if (statusLine) {
+            statusLine.textContent = "自建反代模式：不启动内置隧道进程，仅在本机开放远程密码鉴权与安全护栏";
+          }
+          if (installBox) installBox.style.display = "none";
+        } else {
+          if (statusLine) {
+            if (r.cloudflared_installed) {
+              statusLine.textContent = `已检测到 cloudflared${r.cloudflared_path ? `（${r.cloudflared_path}）` : ""}${pidNote}`;
+            } else {
+              statusLine.textContent = "未检测到本机 cloudflared 客户端（也可改用 ngrok 固定域名或自建反代模式）";
+            }
+          }
+          if (installBox) {
+            installBox.style.display = r.cloudflared_installed ? "none" : "block";
+            if (installDesc) {
+              installDesc.innerHTML = `未检测到 <code>cloudflared</code>（Cloudflare Tunnel 客户端）。请运行以下命令安装，或下载 <code>cloudflared.exe</code> 放到项目 <code>tools/</code> 目录后重新开启：`;
+            }
+            if (installCmd) installCmd.textContent = r.install_command || "winget install Cloudflare.cloudflared";
+          }
+        }
+        if (statusLine) statusLine.title = statusLine.textContent || "";
+      }
+
+      function renderRemoteModal(resetInputs = false) {
+        const r = (app.state && app.state.remote) || {};
+        const enabled = Boolean(r.enabled);
+        const phase = String(r.tunnel_phase || "stopped");
+        const pill = $("remotePhasePill");
+        if (pill) {
+          if (!enabled) {
+            pill.className = "pill pill-slate";
+            pill.textContent = "未开启";
+          } else if (phase === "running") {
+            pill.className = "pill pill-emerald";
+            pill.textContent = r.tunnel_mode === "ngrok" ? "ngrok 固定域名在线" : "公网穿透运行中";
+          } else if (phase === "external") {
+            pill.className = "pill pill-indigo";
+            pill.textContent = "已开启鉴权（自建反代模式）";
+          } else if (phase === "starting") {
+            pill.className = "pill pill-amber";
+            pill.textContent = r.tunnel_mode === "ngrok" ? "正在静默拉起 ngrok..." : "正在分配公网链接...";
+          } else {
+            pill.className = "pill pill-rose";
+            pill.textContent = "穿透启动失败";
+          }
+        }
+
+        const urlWrap = $("remoteUrlWrap");
+        const urlLink = $("remotePublicUrlLink");
+        if (urlWrap && urlLink) {
+          const pubUrl = safeHttpUrl(r.public_url);
+          if (enabled && pubUrl) {
+            urlWrap.style.display = "block";
+            urlLink.href = pubUrl;
+            urlLink.textContent = pubUrl;
+          } else {
+            urlWrap.style.display = "none";
+          }
+        }
+
+        const errLine = $("remoteErrLine");
+        if (errLine) {
+          const err = String(r.tunnel_error || "").trim();
+          if (enabled && err) {
+            errLine.style.display = "block";
+            errLine.textContent = err;
+          } else {
+            errLine.style.display = "none";
+          }
+        }
+
+        if ($("remotePwStatusTag")) {
+          $("remotePwStatusTag").textContent = r.has_password ? "（已设置密码）" : "（未设置，首次开启将自动生成）";
+        }
+        if ($("remoteTokenStatusTag")) {
+          $("remoteTokenStatusTag").textContent = r.has_token ? "（本机已保存 Token）" : "（未保存）";
+        }
+        if ($("btnClearRemoteToken")) {
+          $("btnClearRemoteToken").style.display = r.has_token ? "inline-flex" : "none";
+        }
+        if ($("btnRemoteRestartTunnel")) {
+          $("btnRemoteRestartTunnel").style.display = (enabled && r.tunnel_mode !== "external") ? "inline-flex" : "none";
+        }
+
+        if (resetInputs) {
+          if ($("remoteEnabledToggle")) $("remoteEnabledToggle").checked = enabled;
+          setRemoteTunnelMode(r.tunnel_mode || "quick");
+          if ($("remoteNgrokDomain")) $("remoteNgrokDomain").value = r.ngrok_domain || "";
+          if ($("remoteCustomUrl")) $("remoteCustomUrl").value = r.custom_public_url || "";
+          if ($("remoteTunnelToken")) $("remoteTunnelToken").value = "";
+          if ($("remotePasswordInput")) $("remotePasswordInput").value = "";
+          if ($("remoteGenPwBox")) $("remoteGenPwBox").style.display = "none";
+        } else {
+          updateRemoteModeFieldVisibility();
+          updateRemoteClientDetectUI();
+        }
+      }
+
+      async function refreshRemoteStatus(resetInputs = false) {
+        const res = await apiRequest("/api/remote/status");
+        if (res.ok && res.data && res.data.remote) {
+          if (!app.state) app.state = {};
+          app.state.remote = res.data.remote;
+          if ("is_remote" in res.data) setRemoteModeFlag(Boolean(res.data.is_remote));
+          renderRemoteAccessUI();
+          if (resetInputs) renderRemoteModal(true);
+        }
+      }
+
+      function openRemoteModal() {
+        if (app.isRemote) return;
+        closePopovers();
+        $("remoteModalBackdrop").classList.add("open");
+        syncBodyModalLock();
+        renderRemoteModal(true);
+        refreshRemoteStatus(true);
+      }
+
+      function closeRemoteModal() {
+        if ($("remoteModalBackdrop")) $("remoteModalBackdrop").classList.remove("open");
+        syncBodyModalLock();
+      }
+
+      async function saveRemoteConfig(extraPatch = {}) {
+        if (app.remoteBusy || app.isRemote) return;
+        app.remoteBusy = true;
+        const btnSave = $("btnRemoteSave");
+        if (btnSave) btnSave.disabled = true;
+        try {
+          const payload = Object.assign({
+            enabled: Boolean($("remoteEnabledToggle") && $("remoteEnabledToggle").checked),
+            tunnel_mode: ($("remoteTunnelMode") && $("remoteTunnelMode").value) || "quick",
+            ngrok_domain: ($("remoteNgrokDomain") && $("remoteNgrokDomain").value.trim()) || "",
+            custom_public_url: ($("remoteCustomUrl") && $("remoteCustomUrl").value.trim()) || "",
+          }, extraPatch);
+          const newPw = ($("remotePasswordInput") && $("remotePasswordInput").value.trim()) || "";
+          if (newPw && !payload.regenerate_password) payload.password = newPw;
+          const newTok = ($("remoteTunnelToken") && $("remoteTunnelToken").value.trim()) || "";
+          if (newTok && !payload.clear_token) payload.named_tunnel_token = newTok;
+
+          const res = await apiRequest("/api/remote/config", { method: "POST", body: payload });
+          if (res.ok && res.data && res.data.ok) {
+            if (!app.state) app.state = {};
+            app.state.remote = res.data.remote;
+            if ($("remotePasswordInput")) $("remotePasswordInput").value = "";
+            if ($("remoteTunnelToken")) $("remoteTunnelToken").value = "";
+            renderRemoteAccessUI();
+            renderRemoteModal(false);
+            if (res.data.generated_password) {
+              if ($("remoteGenPwValue")) $("remoteGenPwValue").textContent = res.data.generated_password;
+              if ($("remoteGenPwBox")) $("remoteGenPwBox").style.display = "flex";
+              toast("远程配置已保存，请妥善复制上方自动生成的访问密码", "warn", 5200);
+            } else {
+              toast(payload.enabled ? "远程监控配置已保存并生效" : "已关闭远程手机监控并回收穿透进程", "success", 3200);
+            }
+          } else {
+            toast((res.data && res.data.error) || "保存远程配置失败", "error", 4500);
+          }
+        } finally {
+          app.remoteBusy = false;
+          if (btnSave) btnSave.disabled = false;
+        }
+      }
+
+      async function logoutRemoteSession() {
+        try {
+          await apiRequest("/api/remote/logout", { method: "POST" });
+        } finally {
+          closeSSE();
+          location.replace("/");
+        }
       }
 
       /* ---------- GitHub Account Badge & Modal ---------- */
@@ -3521,13 +4831,11 @@
         if (!cleanLogin) {
           return `<span class="${cls}" aria-hidden="true">${escHtml(initial)}</span>`;
         }
-        // 优先走本地同源缓存代理（支持系统代理、零 Token 透传），加载失败自动切换首字母渐变圆标
+        // 优先走本地同源缓存代理（支持系统代理、零 Token 透传），加载失败由全局捕获事件委托切换首字母圆标（零内联 onerror）
         const proxySrc = `/api/github/avatar?login=${encodeURIComponent(cleanLogin)}`;
-        const fallbackSrc = String(avatarUrl || "").trim();
-        const onErr = fallbackSrc && fallbackSrc.startsWith("https://")
-          ? `if(!this.dataset.fb){this.dataset.fb='1';this.src='${escHtml(fallbackSrc)}';return;}this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';`
-          : `this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';`;
-        return `<span class="${cls}" aria-hidden="true"><img src="${escHtml(proxySrc)}" alt="${escHtml(cleanLogin)}" width="${px}" height="${px}" referrerpolicy="no-referrer" style="width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;" onerror="${onErr}"><span style="display:none;">${escHtml(initial)}</span></span>`;
+        const fallbackSrc = safeHttpUrl(avatarUrl, { httpsOnly: true });
+        const fbAttr = fallbackSrc ? ` data-fallback-src="${escHtml(fallbackSrc)}"` : "";
+        return `<span class="${cls}" aria-hidden="true"><img src="${escHtml(proxySrc)}" alt="${escHtml(cleanLogin)}" width="${px}" height="${px}" referrerpolicy="no-referrer" data-gh-avatar="1"${fbAttr} style="width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;"><span style="display:none;">${escHtml(initial)}</span></span>`;
       }
 
       function formatTierTooltip(tp) {
@@ -3563,20 +4871,26 @@
             tierPill.style.display = "none";
           }
         }
-        if (gh.logged_in && gh.login) {
-          btn.classList.remove("unbound");
-          const synced = Boolean(gh.cli_synced);
-          btn.title = `当前 GitHub 账号：@${gh.login}（${synced ? "做题程序已同步" : "点击完成做题平台通行证授权"}）`;
-          btn.innerHTML =
-            buildAvatarHtml(gh.login, gh.avatar_url, "") +
-            `<span class="gh-login-label">@${escHtml(gh.login)}</span>` +
-            `<span class="gh-sync-dot${synced ? "" : " warn"}" title="${synced ? "做题程序已同步" : "待同步做题平台通行证"}"></span>`;
-        } else {
-          btn.classList.add("unbound");
-          btn.title = gh.error || "点击通过网页验证码零命令行绑定 GitHub 账号";
-          btn.innerHTML =
-            `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>` +
-            `<span>绑定 GitHub</span>`;
+        const badgeSig = gh.logged_in && gh.login
+          ? `1|${gh.login}|${gh.avatar_url || ""}|${gh.cli_synced ? 1 : 0}`
+          : `0|${gh.error || ""}`;
+        if (app._lastGhBadgeSig !== badgeSig) {
+          app._lastGhBadgeSig = badgeSig;
+          if (gh.logged_in && gh.login) {
+            btn.classList.remove("unbound");
+            const synced = Boolean(gh.cli_synced);
+            btn.title = `当前 GitHub 账号：@${gh.login}（${synced ? "做题程序已同步" : "点击完成做题平台通行证授权"}）`;
+            btn.innerHTML =
+              buildAvatarHtml(gh.login, gh.avatar_url, "") +
+              `<span class="gh-login-label">@${escHtml(gh.login)}</span>` +
+              `<span class="gh-sync-dot${synced ? "" : " warn"}" title="${synced ? "做题程序已同步" : "待同步做题平台通行证"}"></span>`;
+          } else {
+            btn.classList.add("unbound");
+            btn.title = gh.error || "点击通过网页验证码零命令行绑定 GitHub 账号";
+            btn.innerHTML =
+              `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>` +
+              `<span>绑定 GitHub</span>`;
+          }
         }
         if ($("githubModalBackdrop") && $("githubModalBackdrop").classList.contains("open")) {
           renderGithubModal();
@@ -3642,13 +4956,18 @@
               ? ` · 低于 ${tp.zero_below_threshold} 分归零`
               : "";
             const progLeft = nextT
-              ? `${userPts != null ? userPts : "--"} / ${nextT.min_points} 分 · 再得 ${nextT.points_needed} 分进入下一档 ${escHtml(nextT.label || nextT.code)}`
+              ? `${escHtml(userPts != null ? String(userPts) : "--")} / ${escHtml(String(nextT.min_points ?? "--"))} 分 · 再得 ${escHtml(String(nextT.points_needed ?? "--"))} 分进入下一档 ${escHtml(nextT.label || nextT.code)}`
               : "已达当前最高档位";
             const progRight = nextT ? `${pct.toFixed(1)}%` : "MAX";
+            const siteMetaParts = [];
+            if (tp.site_accepted != null) siteMetaParts.push(`${tp.site_accepted} 题`);
+            if (tp.site_impact_points != null && Number(tp.site_impact_points) > 0) siteMetaParts.push(`含影响分 ${tp.site_impact_points}`);
+            if (tp.site_rank != null) siteMetaParts.push(`全站 #${tp.site_rank}`);
+            const ptsSubLabel = siteMetaParts.length ? `分（${siteMetaParts.join(" · ")}）` : "分（全研究台总分）";
             heroEl.innerHTML =
               `<div class="tier-hero-card">` +
                 `<div class="tier-hero-top">` +
-                  `<div class="tier-hero-pts tabular">${userPts != null ? escHtml(String(userPts)) : "--"}<small>分（全研究台总分）</small></div>` +
+                  `<div class="tier-hero-pts tabular">${userPts != null ? escHtml(String(userPts)) : "--"}<small>${escHtml(ptsSubLabel)}</small></div>` +
                   `<span class="pill pill-amber">${escHtml(tp.user_tier || "当前档位")}</span>` +
                 `</div>` +
                 `<div class="tier-hero-rules tabular">` +
@@ -3694,13 +5013,14 @@
         }
 
         if (footEl) {
+          const scoreSrc = tp.source === "site_rankings" ? "官网全站贡献榜（/api/rankings?scope=site）" : "v3 控制面计分接口（回退口径）";
           const srcLabel = tp.tiers_source === "live_api" ? "平台实时接口 /api/v1/scoring-tiers" : "平台官方规则表（离线兜底）";
           const exemptNotes = [];
           if (tp.exempt_cut === true) exemptNotes.push("拆题（cut）豁免折算");
           if (tp.exempt_refute === true) exemptNotes.push("证伪（refute）豁免折算");
           else if (tp.exempt_refute === false) exemptNotes.push("证伪（refute）同享分段规则");
           const updStr = tp.updated_at ? ` · 更新于 ${tp.updated_at}` : "";
-          footEl.textContent = `规则来源：${srcLabel}${exemptNotes.length ? `（${exemptNotes.join("，")}）` : ""}${updStr}；任何任务 ACCEPTED 结算后自动刷新。`;
+          footEl.textContent = `总分来源：${scoreSrc}；档位规则：${srcLabel}${exemptNotes.length ? `（${exemptNotes.join("，")}）` : ""}${updStr}；任何任务 ACCEPTED 结算后自动刷新。`;
         }
       }
 
@@ -3709,6 +5029,7 @@
         closeGithubModal();
         renderTierModal();
         $("tierModalBackdrop").classList.add("open");
+        syncBodyModalLock();
         const gh = app.state && app.state.github;
         const tp = gh && gh.tier_profile;
         if (!tp || !tp.available || !Array.isArray(tp.tiers) || !tp.tiers.length) {
@@ -3718,6 +5039,7 @@
 
       function closeTierModal() {
         if ($("tierModalBackdrop")) $("tierModalBackdrop").classList.remove("open");
+        syncBodyModalLock();
       }
 
       function renderGithubModal() {
@@ -3773,17 +5095,14 @@
                 `<div class="gh-account-row${isAct ? " active" : ""}">` +
                   `<div class="gh-account-row-left">` +
                     buildAvatarHtml(login, acc.avatar_url, "sm") +
-                    `<span style="font-weight:${isAct ? 600 : 500};color:var(--text-primary);">@${escHtml(login)}</span>` +
+                    `<span style="font-weight:${isAct ? 600 : 500};color:var(--text);">@${escHtml(login)}</span>` +
                   `</div>` +
                   (isAct
                     ? `<span class="pill pill-emerald" style="font-size:11px;">当前活跃</span>`
-                    : `<button class="btn btn-sm" type="button" data-gh-switch="${escHtml(login)}" ${busyAction || flow.active ? "disabled" : ""}>切换</button>`) +
+                    : `<button class="btn btn-sm" type="button" data-gh-switch="${escHtml(login)}" ${busyAction || flow.active || app.isRemote ? "disabled" : ""}>切换</button>`) +
                 `</div>`
               );
             }).join("");
-            accList.querySelectorAll("[data-gh-switch]").forEach((el) => {
-              el.addEventListener("click", () => switchGithubAccount(el.getAttribute("data-gh-switch")));
-            });
           } else {
             accSec.style.display = "none";
             accList.innerHTML = "";
@@ -3854,6 +5173,7 @@
         closeTierModal();
         renderGithubModal();
         $("githubModalBackdrop").classList.add("open");
+        syncBodyModalLock();
         const gh = app.state && app.state.github;
         if (!gh || !gh.updated_at) {
           refreshGithubStatus(false);
@@ -3862,6 +5182,7 @@
 
       function closeGithubModal() {
         $("githubModalBackdrop").classList.remove("open");
+        syncBodyModalLock();
       }
 
       async function refreshGithubStatus(showToast) {
@@ -3889,6 +5210,7 @@
       }
 
       async function switchGithubAccount(login) {
+        if (app.isRemote) { toast("远程模式下已禁用切换宿主机 GitHub 账号", "warn"); return; }
         if (!login || app.ghActionBusy) return;
         app.ghActionBusy = true;
         renderGithubModal();
@@ -3910,6 +5232,7 @@
       }
 
       async function startGithubLogin(mode) {
+        if (app.isRemote) { toast("远程模式下已禁用宿主机 GitHub 授权操作", "warn"); return; }
         if (app.ghActionBusy) return;
         app.ghActionBusy = true;
         renderGithubModal();
@@ -3929,6 +5252,7 @@
       }
 
       async function cancelGithubLogin() {
+        if (app.isRemote) return;
         const res = await apiRequest("/api/github/login/cancel", { method: "POST", body: {} });
         if (res.data && res.data.github && app.state) {
           app.state.github = res.data.github;
@@ -3938,6 +5262,7 @@
       }
 
       async function syncOrAuthorizeCli() {
+        if (app.isRemote) { toast("远程模式下已禁用宿主机认证同步", "warn"); return; }
         const gh = (app.state && app.state.github) || {};
         if (!gh.logged_in) return;
         if (!gh.cli_synced) {
@@ -3973,21 +5298,19 @@
         const gh = (app.state && app.state.github) || {};
         const flow = gh.login_flow || {};
         const code = String(flow.user_code || "").trim();
-        const uri = String(flow.verification_uri || "https://github.com/login/device").trim();
+        const uri = safeHttpUrl(flow.verification_uri, { httpsOnly: true }) || "https://github.com/login/device";
         if (code) {
-          try {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              await navigator.clipboard.writeText(code);
-              toast(`验证码 ${code} 已复制，请在打开的 GitHub 页面粘贴确认`, "success", 4200);
-            }
-          } catch {
+          if (await copyTextSafe(code)) {
+            toast(`验证码 ${code} 已复制，请在打开的 GitHub 页面粘贴确认`, "success", 4200);
+          } else {
             toast(`请手动复制验证码：${code}`, "info", 4000);
           }
         }
-        window.open(uri, "_blank", "noopener");
+        window.open(uri, "_blank", "noopener,noreferrer");
       }
 
       async function logoutGithubConfirmed() {
+        if (app.isRemote) { toast("远程模式下已禁用登出宿主机 GitHub 账号", "warn"); return; }
         if (app.ghActionBusy) return;
         app.ghActionBusy = true;
         renderGithubModal();
@@ -4011,7 +5334,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.0").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.1").replace(/^v/i, "");
         document.title = `Goldbach Watch Console · v${curVer}`;
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
@@ -4034,13 +5357,16 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.0").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.1").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
 
         const link = $("updReleaseLink");
-        if (link && upd.html_url) link.href = upd.html_url;
+        if (link) {
+          const safeLink = safeHttpUrl(upd.html_url, { httpsOnly: true });
+          if (safeLink) link.href = safeLink;
+        }
 
         const hintEl = $("updStatusHint");
         const notesEl = $("updNotesBox");
@@ -4077,6 +5403,7 @@
         closePopovers();
         renderUpdateModalContent();
         $("updateModalBackdrop").classList.add("open");
+        syncBodyModalLock();
         const upd = app.state && app.state.update_info;
         if (!upd || !upd.checked) {
           checkForUpdates(false);
@@ -4085,6 +5412,7 @@
 
       function closeUpdateModal() {
         $("updateModalBackdrop").classList.remove("open");
+        syncBodyModalLock();
       }
 
       async function checkForUpdates(force) {
@@ -4142,6 +5470,10 @@
       }
 
       async function triggerHotUpdate() {
+        if (app.isRemote) {
+          toast("远程模式下已禁用宿主机热更新重启", "warn", 4200);
+          return;
+        }
         const upd = (app.state && app.state.update_info) || {};
         if (!upd.has_update || !upd.zip_url) {
           toast("当前暂无可安装的更新包", "warn");
@@ -4154,6 +5486,7 @@
         $("updateOverlayTitle").textContent = `正在下载 v${targetVer} 更新并无感重启后台...`;
         $("updateOverlaySub").textContent = "更新期间所有配置、历史战报与 Lean 工作区均保持完好，后台恢复后将自动刷新页面。";
         $("updateOverlay").classList.add("open");
+        syncBodyModalLock();
 
         const oldPid = app.state ? app.state.pid : null;
         try {
@@ -4163,6 +5496,7 @@
           });
           if (!res.ok || !res.data || !res.data.ok) {
             $("updateOverlay").classList.remove("open");
+            syncBodyModalLock();
             app.updateApplying = false;
             const errMsg = (res.data && (res.data.error || res.data.message)) || "启动热更新失败";
             toast(errMsg, res.data && res.data.busy ? "warn" : "error", 5200);
@@ -4170,11 +5504,12 @@
             return;
           }
           app.shuttingDown = true;
-          if (app.sse) { try { app.sse.close(); } catch {} }
+          closeSSE();
           $("updateOverlaySub").textContent = "更新包校验通过，后台正在备份白名单文件并无感重启...";
           pollAfterHotUpdate(oldPid, targetVer);
         } catch (err) {
           $("updateOverlay").classList.remove("open");
+          syncBodyModalLock();
           app.updateApplying = false;
           toast(`热更新请求异常：${err && err.message ? err.message : "网络错误"}`, "error", 4800);
           renderUpdateModalContent();
@@ -4198,7 +5533,7 @@
           el.textContent = "准备中";
           return;
         }
-        const elapsed = (Date.now() - app.syncWallMs) / 1000;
+        const elapsed = Math.max(0, (Date.now() - (app.scanSyncMs || app.syncWallMs)) / 1000);
         const rem = Math.max(0, Math.ceil(Number(base) - elapsed));
         el.textContent = `下次扫描 ${fmtDuration(rem)}`;
       }
@@ -4236,12 +5571,14 @@
               </div>
             `;
           }
-          const p5 = g.five_hour_pct;
-          const pw = g.weekly_pct;
+          const p5Raw = Number(g.five_hour_pct);
+          const pwRaw = Number(g.weekly_pct);
+          const p5 = (g.five_hour_pct != null && Number.isFinite(p5Raw)) ? p5Raw : null;
+          const pw = (g.weekly_pct != null && Number.isFinite(pwRaw)) ? pwRaw : null;
           const t5 = g.five_hour_text || (p5 != null ? `${p5}%` : "--");
           const tw = g.weekly_text || (pw != null ? `${pw}%` : "--");
-          const w5 = p5 != null ? Math.max(0, Math.min(100, Number(p5))) : 0;
-          const ww = pw != null ? Math.max(0, Math.min(100, Number(pw))) : 0;
+          const w5 = p5 != null ? Math.max(0, Math.min(100, p5)) : 0;
+          const ww = pw != null ? Math.max(0, Math.min(100, pw)) : 0;
           return `
             <div class="quota-group">
               <div class="quota-group-hd">
@@ -4292,7 +5629,7 @@
           ["拒绝/错", (st.rejected || 0) + (st.error || 0) + (st.terminated || 0)],
         ];
         $("verdictChips").innerHTML = chips.map(([label, n]) =>
-          `<span class="mini-chip">${escHtml(label)} <strong>${n}</strong></span>`
+          `<span class="mini-chip">${escHtml(label)} <strong>${escHtml(String(safeNum(n, 0)))}</strong></span>`
         ).join("");
       }
 
@@ -4506,11 +5843,26 @@
         renderSlotStepper(cfg);
 
         if (!slots.length) {
+          app._lastSlotsSig = "empty";
           $("slotsGrid").innerHTML = `<div class="empty-state">暂无槽位信息</div>`;
           return;
         }
 
+        const slotsSig = JSON.stringify({
+          w: waitMax,
+          r: readyMap,
+          s: slots.map((x) => [
+            x.slot, x.external ? 1 : 0, x.status, x.problem, x.task_id, x.points,
+            x.expected_points, x.raw_points, x.locked_points, x.listed_points, x.multiplier,
+            x.fastpass_tag, x.agy_model, x.agy_effort, x.agy_pid, x.started_at, x.started_ts,
+            x.submission_id, x.wait_deadline_ts, x.log_file, x.terminating ? 1 : 0,
+          ]),
+        });
+        if (app._lastSlotsSig === slotsSig) return;
+        app._lastSlotsSig = slotsSig;
+
         $("slotsGrid").innerHTML = slots.map((slot) => {
+          const slotNum = safeNum(slot.slot, 0);
           const isExt = Boolean(slot.external);
           const status = isExt ? "external" : (slot.status || "idle");
           let pillHtml = `<span class="pill pill-emerald" style="padding:2px 8px;font-size:11px;"><span class="dot"></span>热槽位待命</span>`;
@@ -4525,12 +5877,12 @@
           }
 
           if (status === "idle") {
-            const hotSha = readyMap[String(slot.slot)];
+            const hotSha = readyMap[String(slotNum)];
             return `
               <div class="slot-card state-idle">
                 <div class="slot-top">
                   <div class="slot-label">
-                    <span>槽位 #${slot.slot}</span>
+                    <span>槽位 #${escHtml(String(slotNum))}</span>
                     ${hotSha ? `<span class="tag mono">HEAD ${escHtml(hotSha)}</span>` : ""}
                   </div>
                   ${pillHtml}
@@ -4549,16 +5901,16 @@
               : null;
             const rem = deadlineTs != null
               ? Math.max(0, deadlineTs - nowSec)
-              : slot.wait_remaining_seconds;
+              : (slot.wait_remaining_seconds != null && Number.isFinite(Number(slot.wait_remaining_seconds)) ? Number(slot.wait_remaining_seconds) : null);
             const pct = (waitMax > 0 && rem != null) ? Math.max(0, Math.min(100, (rem / waitMax) * 100)) : 100;
-            const sidText = slot.submission_id ? `sid ${slot.submission_id.slice(0, 8)}` : "status --wait";
+            const sidText = slot.submission_id ? `sid ${String(slot.submission_id).slice(0, 8)}` : "status --wait";
             return `
               <div class="wait-box">
                 <div class="wait-box-top tabular">
                   <span>${escHtml(sidText)} · 可被新题抢占</span>
-                  <span data-wait-deadline-ts="${deadlineTs != null ? deadlineTs : ""}" data-tick-wait-rem="${rem != null ? rem : ""}" data-wait-max="${waitMax}">${rem != null ? `超时释放 ${fmtDuration(rem)}` : "等待裁决中"}</span>
+                  <span data-wait-deadline-ts="${deadlineTs != null ? escHtml(String(deadlineTs)) : ""}" data-tick-wait-rem="${rem != null ? escHtml(String(rem)) : ""}" data-wait-max="${escHtml(String(waitMax))}">${rem != null ? `超时释放 ${fmtDuration(rem)}` : "等待裁决中"}</span>
                 </div>
-                ${waitMax > 0 && rem != null ? `<div class="progress-track"><div class="progress-fill warn" data-wait-deadline-ts="${deadlineTs != null ? deadlineTs : ""}" data-tick-wait-bar="${rem}" data-wait-max="${waitMax}" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
+                ${waitMax > 0 && rem != null ? `<div class="progress-track"><div class="progress-fill warn" data-wait-deadline-ts="${deadlineTs != null ? escHtml(String(deadlineTs)) : ""}" data-tick-wait-bar="${escHtml(String(rem))}" data-wait-max="${escHtml(String(waitMax))}" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
               </div>
             `;
           })() : "";
@@ -4588,7 +5940,7 @@
             <div class="slot-card state-${escHtml(status)}">
               <div class="slot-top">
                 <div class="slot-label">
-                  <span>槽位 #${slot.slot}</span>
+                  <span>槽位 #${escHtml(String(slotNum))}</span>
                   ${slot.problem ? `<span class="tag tag-slate">${escHtml(slot.problem)}</span>` : ""}
                   ${ptsTagText ? `<span class="tag ${ptsTagCls} tabular" title="${escHtml(ptsTitle)}">${escHtml(ptsTagText)}</span>` : ""}
                 </div>
@@ -4598,16 +5950,16 @@
               <div class="slot-tags">
                 ${slot.fastpass_tag ? `<span class="tag ${fastpassBadgeClass(slot.fastpass_tag)}">${escHtml(slot.fastpass_tag)}直通</span>` : ""}
                 ${slot.agy_model ? `<span class="tag mono">${escHtml(formatModelLabel(slot.agy_model, slot.agy_effort))}</span>` : ""}
-                ${slot.agy_pid ? `<span class="tag mono tabular">PID ${slot.agy_pid}</span>` : ""}
+                ${slot.agy_pid != null ? `<span class="tag mono tabular">PID ${escHtml(String(slot.agy_pid))}</span>` : ""}
               </div>
               ${waitBlock}
               <div class="slot-metrics tabular">
-                <span>开始 ${escHtml((slot.started_at || "").slice(11) || "--")}</span>
-                <span>已耗时 <strong data-started-ts="${startedTs != null ? startedTs : ""}" data-tick-elapsed="${slot.elapsed_seconds != null ? slot.elapsed_seconds : ""}">${fmtDuration(liveElapsed)}</strong></span>
+                <span>开始 ${escHtml(String(slot.started_at || "").slice(11) || "--")}</span>
+                <span>已耗时 <strong data-started-ts="${startedTs != null ? escHtml(String(startedTs)) : ""}" data-tick-elapsed="${slot.elapsed_seconds != null ? escHtml(String(slot.elapsed_seconds)) : ""}">${fmtDuration(liveElapsed)}</strong></span>
               </div>
               <div class="slot-actions">
                 <button class="btn btn-sm" type="button" data-open-log="${escHtml(slot.log_file || "")}" ${slot.log_file ? "" : "disabled"}>查看实时日志</button>
-                <button class="btn btn-sm btn-rose-ghost" type="button" data-term-slot="${slot.slot}" data-term-tid="${escHtml(slot.task_id || "")}" ${isExt || slot.terminating ? "disabled" : ""}>终止/释放</button>
+                <button class="btn btn-sm btn-rose-ghost" type="button" data-term-slot="${escHtml(String(slotNum))}" data-term-tid="${escHtml(slot.task_id || "")}" ${isExt || slot.terminating ? "disabled" : ""}>终止/释放</button>
               </div>
             </div>
           `;
@@ -4637,12 +5989,13 @@
         pop.innerHTML = `
           <div class="queue-dispatch-hd">选择目标空闲槽位</div>
           ${idleSlots.map((s) => {
-            const hotSha = readyMap[String(s.slot)];
+            const sNum = safeNum(s.slot, 0);
+            const hotSha = readyMap[String(sNum)];
             const sub = hotSha ? `热槽位待命 · ${hotSha}` : "空闲待命";
             return `
-              <button class="popover-option" type="button" role="option" data-dispatch-pick-slot="${s.slot}">
+              <button class="popover-option" type="button" role="option" data-dispatch-pick-slot="${escHtml(String(sNum))}">
                 <span class="popover-opt-main">
-                  <span class="popover-opt-title tabular">槽位 #${s.slot}</span>
+                  <span class="popover-opt-title tabular">槽位 #${escHtml(String(sNum))}</span>
                   <span class="popover-opt-sub">${escHtml(sub)}</span>
                 </span>
                 <span class="popover-opt-badge supported">空闲</span>
@@ -4733,7 +6086,7 @@
         }
         const cnt = Math.max(0, Number(src.recent_accept_count || 0));
         const rawNext = Math.max(0, Number(src.next_available_in || src.next_slot_available_in || 0));
-        const delta = Math.max(0, (Date.now() - (app.syncWallMs || Date.now())) / 1000);
+        const delta = Math.max(0, (Date.now() - (app.rateLimitSyncMs || app.syncWallMs || Date.now())) / 1000);
         const nextIn = cnt >= lim ? Math.max(0, Math.ceil(rawNext - delta)) : 0;
         return { count: cnt, limit: lim, nextIn, atLimit: cnt >= lim };
       }
@@ -4741,7 +6094,7 @@
       function renderResubmitQueue() {
         const rl = (app.state && app.state.rate_limit) || {};
         const items = (app.state && app.state.resubmit_queue) || [];
-        const eff = computeEffectiveRateLimit(rl, Date.now() / 1000);
+        const eff = computeEffectiveRateLimit(rl, nowServerSec());
         const cnt = eff.count;
         const lim = eff.limit;
         const nextIn = eff.nextIn;
@@ -4753,7 +6106,7 @@
         if (pill) {
           if (atLimit && nextIn > 0) {
             pill.className = "pill pill-amber tabular";
-            pill.innerHTML = `近1h通过 ${cnt} / ${lim} · <span data-tick-rl-next="${nextIn}">${fmtShortCountdown(nextIn)}后可补交</span>`;
+            pill.innerHTML = `近1h通过 ${escHtml(String(cnt))} / ${escHtml(String(lim))} · <span data-tick-rl-next="${escHtml(String(nextIn))}">${escHtml(fmtShortCountdown(nextIn))}后可补交</span>`;
           } else if (atLimit) {
             pill.className = "pill pill-amber tabular";
             pill.textContent = `近1h通过 ${cnt} / ${lim}`;
@@ -4774,7 +6127,7 @@
           return;
         }
         if (items.length === 0) {
-          listEl.innerHTML = `<div class="resubmit-note tabular">近 1 小时已通过 ${cnt}/${lim} 题，当前处于 429 限流窗口期；新遇 429 的成品会自动保全并在此零 Token 自动补交。</div>`;
+          listEl.innerHTML = `<div class="resubmit-note tabular">近 1 小时已通过 ${escHtml(String(cnt))}/${escHtml(String(lim))} 题，当前处于 429 限流窗口期；新遇 429 的成品会自动保全并在此零 Token 自动补交。</div>`;
           return;
         }
 
@@ -4782,32 +6135,32 @@
           const tid = String(it.task_id || "");
           const isSubmitting = it.status === "submitting";
           const isBusy = isSubmitting || app.resubmitBusyTid === tid || app.shuttingDown;
-          const cd = Number(it.cooldown_remaining_seconds || 0);
+          const cd = safeNum(it.cooldown_remaining_seconds, 0);
           let stBadge = `<span class="tag tag-indigo">等待配额</span>`;
           if (isSubmitting) {
             stBadge = `<span class="tag tag-emerald">零Token补交中...</span>`;
           } else if (cd > 0) {
-            stBadge = `<span class="tag tag-amber tabular" data-tick-cd="${cd}">冷却 ${fmtDuration(cd)}</span>`;
+            stBadge = `<span class="tag tag-amber tabular" data-tick-cd="${escHtml(String(cd))}">冷却 ${escHtml(fmtDuration(cd))}</span>`;
           } else if (atLimit && nextIn > 0) {
             stBadge = `<span class="tag tag-amber tabular">限流等待</span>`;
           }
-          const shaShort = it.commit_sha ? it.commit_sha.slice(0, 8) : (it.branch_name || "--");
+          const shaShort = it.commit_sha ? String(it.commit_sha).slice(0, 8) : (it.branch_name || "--");
           return `
             <div class="queue-item">
               <div class="queue-top">
                 <div>
                   <div class="slot-tags" style="margin-bottom:4px;">
                     <span class="tag">${escHtml(it.problem)}</span>
-                    ${it.points != null ? `<span class="tag tag-indigo tabular">${it.points} 分</span>` : ""}
+                    ${it.points != null ? `<span class="tag tag-indigo tabular">${escHtml(String(it.points))} 分</span>` : ""}
                     <span class="tag mono" title="已保全本地成品引用">${escHtml(shaShort)}</span>
                   </div>
                   <div class="queue-tid mono">${escHtml(tid)}</div>
                 </div>
                 ${stBadge}
               </div>
-              ${it.last_error ? `<div class="queue-desc" title="${escHtml(it.last_error)}">${escHtml(it.last_error)}${it.attempts ? `（已重试 ${it.attempts} 次）` : ""}</div>` : ""}
+              ${it.last_error ? `<div class="queue-desc" title="${escHtml(it.last_error)}">${escHtml(it.last_error)}${it.attempts ? `（已重试 ${escHtml(String(it.attempts))} 次）` : ""}</div>` : ""}
               <div class="queue-foot">
-                <span style="font-size:11px;color:var(--text-muted);" class="tabular">保全 ${escHtml((it.enqueued_at || "").slice(11) || "--")}</span>
+                <span style="font-size:11px;color:var(--text-muted);" class="tabular">保全 ${escHtml(String(it.enqueued_at || "").slice(11) || "--")}</span>
                 <div class="queue-actions">
                   <button class="btn btn-sm btn-dispatch" type="button" data-rs-act="trigger" data-rs-tid="${escHtml(tid)}" ${isBusy ? "disabled" : ""} title="不消耗 Token，立即执行一次静默 CLI 补交">${isSubmitting ? "补交中..." : "立即补交"}</button>
                   <button class="btn btn-sm btn-rose-ghost" type="button" data-rs-act="remove" data-rs-tid="${escHtml(tid)}" ${isBusy ? "disabled" : ""}>移除</button>
@@ -4837,11 +6190,12 @@
         }
 
         const addInput = $("inputManualTaskId");
-        const addSel = $("selectManualWorkbench");
+        const addSelBtn = $("btnManualWorkbench");
         const addBtn = $("btnManualQueueAdd");
         const addDisabled = !ovEnabled || Boolean(app.manualQueueAdding) || app.shuttingDown;
         if (addInput) addInput.disabled = addDisabled;
-        if (addSel) addSel.disabled = addDisabled;
+        if (addSelBtn) addSelBtn.disabled = addDisabled;
+        if (addDisabled) closeManualWorkbenchMenu();
         if (addBtn) {
           addBtn.disabled = addDisabled;
           addBtn.textContent = app.manualQueueAdding ? "核验中..." : "加入排队";
@@ -4849,14 +6203,25 @@
 
         if (!ovEnabled) {
           closeQueueDispatchPopover();
+          app._lastQueueSig = "disabled";
           $("queueList").innerHTML = `<div class="empty-state">溢出接力已关闭，可在设置中重新开启</div>`;
           return;
         }
         if (!items.length) {
           closeQueueDispatchPopover();
+          app._lastQueueSig = "empty";
           $("queueList").innerHTML = `<div class="empty-state">接力队列为空 · 槽位已满时的溢出新题将在此排队自动补位</div>`;
           return;
         }
+
+        const queueSig = JSON.stringify({
+          idle: idleSlots.map((s) => s.slot),
+          busy: app.dispatchingKey,
+          sd: app.shuttingDown ? 1 : 0,
+          it: items.map((x) => [x.problem, x.task_id, x.points, x.expected_points, x.raw_points, x.multiplier, x.fastpass_tag, x.enqueued_at, x.enqueued_ts]),
+        });
+        if (app._lastQueueSig === queueSig) return;
+        app._lastQueueSig = queueSig;
 
         $("queueList").innerHTML = items.map((it, idx) => {
           const itemKey = `${it.problem}:${it.task_id}`;
@@ -4866,8 +6231,8 @@
           if (idleSlots.length === 0) {
             dispatchBtnHtml = `<button class="btn btn-sm btn-dispatch" type="button" disabled title="当前无空闲槽位，可先扩容或终止其他槽位">派发</button>`;
           } else if (idleSlots.length === 1) {
-            const targetSlot = idleSlots[0].slot;
-            dispatchBtnHtml = `<button class="btn btn-sm btn-dispatch tabular" type="button" data-ov-dispatch="direct" data-ov-slot="${targetSlot}" data-ov-prob="${escHtml(it.problem)}" data-ov-tid="${escHtml(it.task_id)}" ${anyBusy ? "disabled" : ""} title="立即复核并派发至空闲槽位 #${targetSlot}">${isBusy ? "派发中..." : `派发至 #${targetSlot}`}</button>`;
+            const targetSlot = safeNum(idleSlots[0].slot, 0);
+            dispatchBtnHtml = `<button class="btn btn-sm btn-dispatch tabular" type="button" data-ov-dispatch="direct" data-ov-slot="${escHtml(String(targetSlot))}" data-ov-prob="${escHtml(it.problem)}" data-ov-tid="${escHtml(it.task_id)}" ${anyBusy ? "disabled" : ""} title="立即复核并派发至空闲槽位 #${escHtml(String(targetSlot))}">${isBusy ? "派发中..." : `派发至 #${escHtml(String(targetSlot))}`}</button>`;
           } else {
             dispatchBtnHtml = `<button class="btn btn-sm btn-dispatch" type="button" data-ov-dispatch="menu" data-ov-prob="${escHtml(it.problem)}" data-ov-tid="${escHtml(it.task_id)}" ${anyBusy ? "disabled" : ""} title="选择空闲槽位立即派发">${isBusy ? "派发中..." : "派发至 ▾"}</button>`;
           }
@@ -4877,8 +6242,8 @@
           const qMult = (it.multiplier != null && Number.isFinite(Number(it.multiplier))) ? Number(it.multiplier).toString() : "";
           const qReduced = qExpP != null && qRawP != null && qExpP !== qRawP;
           const qPtsHtml = qReduced
-            ? `<span class="tag ${qExpP === 0 ? "tag-slate" : "tag-amber"} tabular" title="${escHtml(`预期实得 ${qExpP} 分（原分 ${qRawP}${qMult ? ` × ${qMult}` : ""}）`)}">实得 ${qExpP} 分</span>`
-            : (it.points != null ? `<span class="tag tag-indigo tabular">${it.points} 分</span>` : "");
+            ? `<span class="tag ${qExpP === 0 ? "tag-slate" : "tag-amber"} tabular" title="${escHtml(`预期实得 ${qExpP} 分（原分 ${qRawP}${qMult ? ` × ${qMult}` : ""}）`)}">实得 ${escHtml(String(qExpP))} 分</span>`
+            : (it.points != null ? `<span class="tag tag-indigo tabular">${escHtml(String(it.points))} 分</span>` : "");
 
           return `
             <div class="queue-item">
@@ -4892,11 +6257,11 @@
                   </div>
                   <div class="queue-tid mono">${escHtml(it.task_id)}</div>
                 </div>
-                <span class="tag tag-slate tabular" data-enqueued-ts="${it.enqueued_ts != null ? it.enqueued_ts : ""}" data-tick-queued="${it.queued_seconds != null ? it.queued_seconds : ""}" title="已排队等待时长（由后台实时状态巡检自动清理关闭或他人抢先题目）">已排 ${fmtDuration(computeElapsedFromStartTs(it.enqueued_ts, it.queued_seconds))}</span>
+                <span class="tag tag-slate tabular" data-enqueued-ts="${it.enqueued_ts != null ? escHtml(String(it.enqueued_ts)) : ""}" data-tick-queued="${it.queued_seconds != null ? escHtml(String(it.queued_seconds)) : ""}" title="已排队等待时长（由后台实时状态巡检自动清理关闭或他人抢先题目）">已排 ${fmtDuration(computeElapsedFromStartTs(it.enqueued_ts, it.queued_seconds))}</span>
               </div>
               ${it.plain_zh ? `<div class="queue-desc" title="${escHtml(it.plain_zh)}">${escHtml(it.plain_zh)}</div>` : ""}
               <div class="queue-foot">
-                <span style="font-size:11px;color:var(--text-muted);" class="tabular">入队 ${escHtml((it.enqueued_at || "").slice(11) || "--")}</span>
+                <span style="font-size:11px;color:var(--text-muted);" class="tabular">入队 ${escHtml(String(it.enqueued_at || "").slice(11) || "--")}</span>
                 <div class="queue-actions">
                   ${dispatchBtnHtml}
                   <button class="btn btn-sm" type="button" data-ov-act="prioritize" data-ov-prob="${escHtml(it.problem)}" data-ov-tid="${escHtml(it.task_id)}" ${idx === 0 || anyBusy ? "disabled" : ""}>置顶插队</button>
@@ -4911,20 +6276,14 @@
       function renderDesks() {
         const desks = (app.state && app.state.desks) || [];
         const enabledCount = desks.filter((d) => d.enabled).length;
-        const totalSeen = desks.reduce((acc, d) => acc + Number(d.seen_count || 0), 0);
+        const totalSeen = desks.reduce((acc, d) => acc + safeNum(d.seen_count, 0), 0);
         $("desksMeta").textContent = `${enabledCount}/${desks.length} 启用 · 基线 ${totalSeen}`;
 
-        const wbSel = $("selectManualWorkbench");
-        if (wbSel && desks.length) {
-          const prevVal = wbSel.value || "";
-          const opts = [`<option value="">自动识别</option>`].concat(
-            desks.map((d) => `<option value="${escHtml(d.problem)}">${escHtml(d.problem)}</option>`)
-          );
-          wbSel.innerHTML = opts.join("");
-          if (prevVal && desks.some((d) => d.problem === prevVal)) {
-            wbSel.value = prevVal;
-          }
-        }
+        const desksSig = JSON.stringify(desks.map((d) => [d.problem, d.enabled ? 1 : 0, d.seen_count, d.last_elapsed_seconds, d.last_error, d.last_scan_at]));
+        if (app._lastDesksSig === desksSig) return;
+        app._lastDesksSig = desksSig;
+
+        renderManualWorkbenchMenu(desks);
 
         $("desksGrid").innerHTML = desks.map((d) => {
           const hasErr = Boolean(d.last_error);
@@ -4942,8 +6301,8 @@
                 </label>
               </div>
               <div class="desk-meta tabular">
-                <span>基线 ${d.seen_count || 0}</span>
-                <span>${d.last_elapsed_seconds != null ? `${d.last_elapsed_seconds}s` : "--"}</span>
+                <span>基线 ${escHtml(String(safeNum(d.seen_count, 0)))}</span>
+                <span>${d.last_elapsed_seconds != null ? `${escHtml(String(d.last_elapsed_seconds))}s` : "--"}</span>
               </div>
             </div>
           `;
@@ -5036,10 +6395,11 @@
         const files = res.data.files || [];
         const sel = $("taskLogSelect");
         const prev = preserveSelection ? (app.taskLogFile || sel.value) : "";
-        sel.innerHTML = `<option value="">请选择日志文件（共 ${files.length} 份）...</option>` +
-          files.map((f) =>
-            `<option value="${escHtml(f.name)}">${escHtml(f.name)}  (${fmtBytes(f.size)} · ${escHtml(f.updated_at.slice(5))})</option>`
-          ).join("");
+        sel.innerHTML = `<option value="">请选择日志文件（共 ${escHtml(String(files.length))} 份）...</option>` +
+          files.map((f) => {
+            const upd = String(f.updated_at || "").slice(5) || "--";
+            return `<option value="${escHtml(f.name)}">${escHtml(f.name)}  (${escHtml(fmtBytes(f.size))} · ${escHtml(upd)})</option>`;
+          }).join("");
         if (prev && files.some((f) => f.name === prev)) {
           sel.value = prev;
         }
@@ -5070,18 +6430,52 @@
           frag.appendChild(row);
         }
         box.appendChild(frag);
+        // 硬上限裁剪（保留最新 MAX_TASK_LOG_LINES 行，防止 7×24h 或超长日志在 Safari/WebView2 撑爆 DOM）
+        const trimBanner = box.querySelector("[data-log-trim-notice='1']");
+        const maxChildren = MAX_TASK_LOG_LINES + (trimBanner ? 1 : 0);
+        if (box.childElementCount > maxChildren) {
+          const excess = box.childElementCount - MAX_TASK_LOG_LINES;
+          let removed = 0;
+          let cursor = trimBanner ? trimBanner.nextElementSibling : box.firstElementChild;
+          while (cursor && removed < excess) {
+            const next = cursor.nextElementSibling;
+            cursor.remove();
+            cursor = next;
+            removed++;
+          }
+          if (!trimBanner) {
+            const notice = document.createElement("div");
+            notice.className = "task-log-row kind-init";
+            notice.dataset.logTrimNotice = "1";
+            notice.textContent = `--- 已自动裁剪更早日志行，仅保留最近 ${MAX_TASK_LOG_LINES} 行以维持流畅体验 ---`;
+            box.insertBefore(notice, box.firstChild);
+          }
+        }
         if ($("chkTaskAutoScroll").checked) {
           box.scrollTop = box.scrollHeight;
         }
       }
 
-      async function pollTaskLogOnce(reset = false) {
-        if (!app.taskLogFile || app.taskLogBusy || app.shuttingDown) return;
+      async function pollTaskLogOnce(reset = false, batchDepth = 0) {
+        if (!app.taskLogFile || app.shuttingDown) return;
+        if (!reset && app.taskLogBusy) return;
+        if (reset) {
+          if (app.taskLogAbort) {
+            try { app.taskLogAbort.abort(); } catch {}
+            app.taskLogAbort = null;
+          }
+          app.taskLogReqSeq += 1;
+        }
+        const mySeq = app.taskLogReqSeq;
+        const myFile = app.taskLogFile;
+        const controller = new AbortController();
+        app.taskLogAbort = controller;
         app.taskLogBusy = true;
         try {
           const offset = reset ? 0 : app.taskLogOffset;
-          const url = `/api/logs/content?file=${encodeURIComponent(app.taskLogFile)}&offset=${offset}`;
-          const res = await apiRequest(url);
+          const url = `/api/logs/content?file=${encodeURIComponent(myFile)}&offset=${offset}`;
+          const res = await apiRequest(url, { signal: controller.signal });
+          if (mySeq !== app.taskLogReqSeq || myFile !== app.taskLogFile) return;
           if (!res.ok || !res.data || !res.data.ok) {
             if (reset) {
               $("taskLogStream").innerHTML = `<div class="empty-state" style="margin:24px 0;color:var(--rose);">${escHtml((res.data && res.data.error) || "读取日志失败")}</div>`;
@@ -5094,12 +6488,17 @@
             appendTaskLogText(d.content || "", reset);
           }
           $("taskLogMeta").textContent = `${fmtBytes(d.size)} · 已读 ${fmtBytes(app.taskLogOffset)}${d.has_more ? " (加载中...)" : " · 实时跟随中"}`;
-          if (d.has_more) {
+          if (d.has_more && batchDepth < MAX_TASK_LOG_BATCHES && mySeq === app.taskLogReqSeq && myFile === app.taskLogFile) {
             app.taskLogBusy = false;
-            await pollTaskLogOnce(false);
+            await pollTaskLogOnce(false, batchDepth + 1);
           }
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
         } finally {
-          app.taskLogBusy = false;
+          if (mySeq === app.taskLogReqSeq) {
+            app.taskLogBusy = false;
+            if (app.taskLogAbort === controller) app.taskLogAbort = null;
+          }
         }
       }
 
@@ -5107,7 +6506,7 @@
         stopTaskLogPolling();
         if (!app.taskLogFile || app.activeTab !== "taskLog") return;
         app.taskLogTimer = setInterval(() => {
-          if (app.activeTab === "taskLog" && app.taskLogFile && !app.shuttingDown) {
+          if (!document.hidden && app.activeTab === "taskLog" && app.taskLogFile && !app.shuttingDown) {
             pollTaskLogOnce(false);
           }
         }, 1500);
@@ -5118,6 +6517,11 @@
           clearInterval(app.taskLogTimer);
           app.taskLogTimer = null;
         }
+        if (app.taskLogAbort) {
+          try { app.taskLogAbort.abort(); } catch {}
+          app.taskLogAbort = null;
+        }
+        app.taskLogBusy = false;
       }
 
       async function openTaskLogFile(filename) {
@@ -5171,11 +6575,11 @@
               <td class="mono" style="font-weight:600;max-width:260px;word-break:break-all;">${escHtml(r.task_id || "")}</td>
               <td class="mono" style="font-size:11.5px;white-space:nowrap;">${escHtml(formatModelLabel(r.agy_model, r.agy_effort))}</td>
               <td title="${escHtml(r.detail || "")}"><span class="tag ${statusTagClass(r.status)}">${escHtml(r.status || "DONE")}</span></td>
-              <td class="tabular" style="font-weight:700;">${r.points != null ? r.points : "--"}</td>
-              <td class="tabular" style="white-space:nowrap;">${fmtDuration(r.elapsed_seconds)}</td>
+              <td class="tabular" style="font-weight:700;">${r.points != null ? escHtml(String(r.points)) : "--"}</td>
+              <td class="tabular" style="white-space:nowrap;">${escHtml(fmtDuration(r.elapsed_seconds))}</td>
               <td class="tabular mono">
-                <div style="font-weight:700;font-size:12px;">${tot}</div>
-                <div class="tok-breakdown">${sub}</div>
+                <div style="font-weight:700;font-size:12px;">${escHtml(tot)}</div>
+                <div class="tok-breakdown">${escHtml(sub)}</div>
               </td>
               <td>
                 <button class="btn btn-sm" type="button" data-open-log="${escHtml(r.log_file || "")}" ${r.log_file ? "" : "disabled"}>日志</button>
@@ -5228,6 +6632,8 @@
         $("cfgPrewarmInterval").value = cfg.prewarm_interval ?? 180;
         $("cfgLeanWarmupInterval").value = cfg.lean_warmup_interval ?? 300;
         $("cfgSite").value = cfg.site || "https://www.goldbach.tech";
+        $("cfgSite").disabled = Boolean(app.isRemote);
+        $("cfgSite").title = app.isRemote ? "远程模式下禁止修改研究台地址（防 SSRF 保护）" : "";
         $("cfgAllowZeroExpectedPoints").checked = Boolean(cfg.allow_zero_expected_points);
         $("cfgMinExpectedPoints").value = cfg.min_expected_points ?? 0;
         $("cfgAllowPending").checked = Boolean(cfg.allow_pending);
@@ -5243,11 +6649,13 @@
         populateSettingsForm();
         $("drawerBackdrop").classList.add("open");
         $("settingsDrawer").classList.add("open");
+        syncBodyModalLock();
       }
 
       function closeSettings() {
         $("drawerBackdrop").classList.remove("open");
         $("settingsDrawer").classList.remove("open");
+        syncBodyModalLock();
       }
 
       async function saveSettings(e) {
@@ -5255,24 +6663,27 @@
         const btn = $("btnSaveSettings");
         btn.disabled = true;
         try {
-          const parsedMax = parseInt($("cfgOverflowMaxSize").value, 10);
+          const curCfg = (app.state && app.state.config) || {};
+          const intOr = (id, fb) => {
+            const v = parseInt($(id).value, 10);
+            return Number.isFinite(v) ? v : fb;
+          };
           // 仅提交设置抽屉实际管理的字段，绝不覆盖顶栏思考强度与槽位面板并行数
           const payload = {
             agy_model: $("cfgAgyModel").value.trim(),
             submit_model: $("cfgSubmitModel").value.trim() || null,
             overflow_enabled: $("cfgOverflowEnabled").checked,
-            overflow_max_size: Number.isFinite(parsedMax) ? parsedMax : 0,
-            wait_timeout: parseInt($("cfgWaitTimeout").value, 10),
+            overflow_max_size: intOr("cfgOverflowMaxSize", curCfg.overflow_max_size ?? 0),
+            wait_timeout: intOr("cfgWaitTimeout", curCfg.wait_timeout ?? 600),
             mode: $("cfgMode").value,
-            interval: parseInt($("cfgInterval").value, 10),
-            max_points: parseInt($("cfgMaxPoints").value, 10),
-            workers: parseInt($("cfgWorkers").value, 10),
-            limit: parseInt($("cfgLimit").value, 10),
-            prewarm_interval: parseInt($("cfgPrewarmInterval").value, 10),
-            lean_warmup_interval: parseInt($("cfgLeanWarmupInterval").value, 10),
-            site: $("cfgSite").value.trim(),
+            interval: intOr("cfgInterval", curCfg.interval ?? 60),
+            max_points: intOr("cfgMaxPoints", curCfg.max_points ?? 450),
+            workers: intOr("cfgWorkers", curCfg.workers ?? 6),
+            limit: intOr("cfgLimit", curCfg.limit ?? 100),
+            prewarm_interval: intOr("cfgPrewarmInterval", curCfg.prewarm_interval ?? 180),
+            lean_warmup_interval: intOr("cfgLeanWarmupInterval", curCfg.lean_warmup_interval ?? 300),
             allow_zero_expected_points: $("cfgAllowZeroExpectedPoints").checked,
-            min_expected_points: Number.isFinite(parseInt($("cfgMinExpectedPoints").value, 10)) ? parseInt($("cfgMinExpectedPoints").value, 10) : 0,
+            min_expected_points: intOr("cfgMinExpectedPoints", curCfg.min_expected_points ?? 0),
             allow_pending: $("cfgAllowPending").checked,
             allow_research: $("cfgAllowResearch").checked,
             allow_target: $("cfgAllowTarget").checked,
@@ -5281,6 +6692,9 @@
             notify_only: $("cfgNotifyOnly").checked,
             no_popup: $("cfgNoPopup").checked,
           };
+          if (!app.isRemote) {
+            payload.site = $("cfgSite").value.trim();
+          }
           const res = await apiRequest("/api/config", { method: "POST", body: payload });
           if (!res.ok || !res.data || !res.data.ok) {
             toast(`保存失败：${(res.data && res.data.error) || "参数校验未通过"}`, "error", 5000);
@@ -5322,13 +6736,17 @@
       /* ---------- Full State Merge & Rendering ---------- */
       function applyStatePatch(patch) {
         if (!patch || typeof patch !== "object") return;
+        const nowMs = Date.now();
         if (patch.server_now != null) syncServerClock(patch.server_now);
         else if (patch.rate_limit && patch.rate_limit.server_ts != null) syncServerClock(patch.rate_limit.server_ts);
         else if (Array.isArray(patch.slots) && patch.slots[0] && patch.slots[0].server_now != null) syncServerClock(patch.slots[0].server_now);
         const isFull = Array.isArray(patch.desks) && patch.config && patch.scan && Array.isArray(patch.slots);
         if (!app.state || isFull) {
           app.state = Object.assign({}, app.state || {}, patch);
-          app.syncWallMs = Date.now();
+          app.syncWallMs = nowMs;
+          app.scanSyncMs = nowMs;
+          app.prewarmSyncMs = nowMs;
+          app.rateLimitSyncMs = nowMs;
           if (Array.isArray(patch.logs)) {
             app.logs = [];
             app.logIds.clear();
@@ -5350,48 +6768,67 @@
           return;
         }
 
-        // Partial state update from SSE
-        if ("status" in patch) app.state.status = patch.status;
-        if ("app_version" in patch) app.state.app_version = patch.app_version;
-        if (patch.update_info && typeof patch.update_info === "object") app.state.update_info = patch.update_info;
-        if (patch.github && typeof patch.github === "object") app.state.github = patch.github;
-        if ("backlog_scanning" in patch) app.state.backlog_scanning = Boolean(patch.backlog_scanning);
-        if ("config" in patch) app.state.config = patch.config;
-        if ("resolved_model" in patch) app.state.resolved_model = patch.resolved_model;
-        if ("models" in patch) app.state.models = patch.models;
-        if ("prewarm" in patch && patch.prewarm && typeof patch.prewarm === "object") { app.state.prewarm = patch.prewarm; app.syncWallMs = Date.now(); }
-        if (Array.isArray(patch.overflow_queue)) { app.state.overflow_queue = patch.overflow_queue; app.syncWallMs = Date.now(); }
-        if (patch.rate_limit && typeof patch.rate_limit === "object") { app.state.rate_limit = patch.rate_limit; app.syncWallMs = Date.now(); }
-        if (Array.isArray(patch.resubmit_queue)) { app.state.resubmit_queue = patch.resubmit_queue; app.syncWallMs = Date.now(); }
-        if (Array.isArray(patch.slots)) { app.state.slots = patch.slots; app.syncWallMs = Date.now(); }
-        if (Array.isArray(patch.bg_verifications)) { app.state.bg_verifications = patch.bg_verifications; }
-        if (Array.isArray(patch.desks)) app.state.desks = patch.desks;
+        // Partial state update from SSE（按面板去重合并脏标记，且独立维护各倒计时基准，避免跨事件回跳）
+        const dirty = new Set();
+        if ("is_remote" in patch) { app.state.is_remote = Boolean(patch.is_remote); setRemoteModeFlag(app.state.is_remote); }
+        if (patch.remote && typeof patch.remote === "object") { app.state.remote = patch.remote; dirty.add("remote"); }
+        if ("status" in patch) { app.state.status = patch.status; dirty.add("header"); }
+        if ("app_version" in patch) { app.state.app_version = patch.app_version; dirty.add("update"); }
+        if (patch.update_info && typeof patch.update_info === "object") { app.state.update_info = patch.update_info; dirty.add("update"); }
+        if (patch.github && typeof patch.github === "object") { app.state.github = patch.github; dirty.add("github"); }
+        if ("backlog_scanning" in patch) { app.state.backlog_scanning = Boolean(patch.backlog_scanning); dirty.add("header"); }
+        if ("config" in patch) { app.state.config = patch.config; dirty.add("header"); dirty.add("slots"); dirty.add("queue"); dirty.add("settings"); }
+        if ("resolved_model" in patch) { app.state.resolved_model = patch.resolved_model; dirty.add("header"); }
+        if ("models" in patch) { app.state.models = patch.models; dirty.add("header"); }
+        if ("prewarm" in patch && patch.prewarm && typeof patch.prewarm === "object") {
+          app.state.prewarm = patch.prewarm;
+          app.prewarmSyncMs = nowMs;
+          dirty.add("prewarm");
+          dirty.add("slots");
+        }
+        if (Array.isArray(patch.overflow_queue)) {
+          app.state.overflow_queue = patch.overflow_queue;
+          app.syncWallMs = nowMs;
+          dirty.add("queue");
+        }
+        if (patch.rate_limit && typeof patch.rate_limit === "object") {
+          app.state.rate_limit = patch.rate_limit;
+          app.rateLimitSyncMs = nowMs;
+          dirty.add("resubmit");
+        }
+        if (Array.isArray(patch.resubmit_queue)) {
+          app.state.resubmit_queue = patch.resubmit_queue;
+          app.rateLimitSyncMs = nowMs;
+          dirty.add("resubmit");
+        }
+        if (Array.isArray(patch.slots)) {
+          app.state.slots = patch.slots;
+          app.syncWallMs = nowMs;
+          dirty.add("slots");
+          dirty.add("queue");
+        }
+        if (Array.isArray(patch.bg_verifications)) {
+          app.state.bg_verifications = patch.bg_verifications;
+          dirty.add("bgVerify");
+        }
+        if (Array.isArray(patch.desks)) {
+          app.state.desks = patch.desks;
+          dirty.add("desks");
+        }
 
-        if ("status" in patch || "backlog_scanning" in patch || "config" in patch || "resolved_model" in patch || "models" in patch) {
-          renderHeader();
-          if ("config" in patch) {
-            renderSlots();
-            renderOverflowQueue();
-            if ($("settingsDrawer").classList.contains("open")) {
-              populateSettingsForm();
-            }
-          }
+        if (dirty.has("remote")) renderRemoteAccessUI();
+        if (dirty.has("header")) renderHeader();
+        if (dirty.has("update")) renderUpdateBadge();
+        if (dirty.has("github")) renderGithubBadge();
+        if (dirty.has("prewarm")) renderPrewarm();
+        if (dirty.has("resubmit")) renderResubmitQueue();
+        if (dirty.has("slots")) renderSlots();
+        else if (dirty.has("bgVerify")) renderBgVerifyPill();
+        if (dirty.has("queue")) renderOverflowQueue();
+        if (dirty.has("desks")) renderDesks();
+        if (dirty.has("settings") && $("settingsDrawer").classList.contains("open")) {
+          populateSettingsForm();
         }
-        if ("app_version" in patch || (patch.update_info && typeof patch.update_info === "object")) {
-          renderUpdateBadge();
-        }
-        if (patch.github && typeof patch.github === "object") {
-          renderGithubBadge();
-        }
-        if ("prewarm" in patch && patch.prewarm && typeof patch.prewarm === "object") { renderPrewarm(); renderSlots(); }
-        if ((patch.rate_limit && typeof patch.rate_limit === "object") || Array.isArray(patch.resubmit_queue)) renderResubmitQueue();
-        if (Array.isArray(patch.overflow_queue) && !("config" in patch)) renderOverflowQueue();
-        if (Array.isArray(patch.bg_verifications)) renderBgVerifyPill();
-        if (Array.isArray(patch.slots) && !("config" in patch) && !("prewarm" in patch)) {
-          renderSlots();
-          if (!Array.isArray(patch.overflow_queue)) renderOverflowQueue();
-        }
-        if (Array.isArray(patch.desks)) renderDesks();
       }
 
       async function fetchFullState() {
@@ -5401,36 +6838,50 @@
         }
       }
 
-      /* ---------- SSE Connection with Auto-Reconnect ---------- */
+      /* ---------- SSE Connection with Auto-Reconnect & Mobile Resume Healing ---------- */
       function connectSSE() {
         if (app.shuttingDown) return;
-        if (app.sse) {
-          try { app.sse.close(); } catch {}
-          app.sse = null;
-        }
+        closeSSE();
         setSseStatus("reconnecting");
         const es = new EventSource("/api/events");
         app.sse = es;
 
         es.onopen = () => {
+          if (app.sse !== es) return;
           app.sseConnected = true;
           app.sseRetryMs = 1200;
+          app.lastSseEventAt = Date.now();
           setSseStatus("connected");
         };
 
+        es.addEventListener("ping", () => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
+          if (!app.sseConnected) {
+            app.sseConnected = true;
+            setSseStatus("connected");
+          }
+        });
+
         es.addEventListener("state", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             applyStatePatch(JSON.parse(ev.data));
           } catch {}
         });
 
         es.addEventListener("log", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             appendGlobalLog(JSON.parse(ev.data));
           } catch {}
         });
 
         es.addEventListener("slot", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             const d = JSON.parse(ev.data);
             if (d && d.server_now != null) syncServerClock(d.server_now);
@@ -5445,6 +6896,8 @@
         });
 
         es.addEventListener("quota", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             const d = JSON.parse(ev.data);
             if (app.state) {
@@ -5455,6 +6908,8 @@
         });
 
         es.addEventListener("models", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             const d = JSON.parse(ev.data);
             if (app.state && d && Array.isArray(d.items)) {
@@ -5465,6 +6920,8 @@
         });
 
         es.addEventListener("scan", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             const d = JSON.parse(ev.data);
             if (app.state) {
@@ -5473,7 +6930,7 @@
                 app.state.scan.next_scan_in_seconds = app.state.config.interval;
               }
               if (Array.isArray(d.desks)) app.state.desks = d.desks;
-              app.syncWallMs = Date.now();
+              app.scanSyncMs = Date.now();
               renderHeader();
               renderDesks();
             }
@@ -5481,6 +6938,8 @@
         });
 
         es.addEventListener("history", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
           try {
             const d = JSON.parse(ev.data);
             if (app.state) {
@@ -5500,26 +6959,72 @@
           } catch {}
         });
 
+        es.addEventListener("remote", (ev) => {
+          if (app.sse !== es) return;
+          app.lastSseEventAt = Date.now();
+          try {
+            const d = JSON.parse(ev.data);
+            if (app.state && d && typeof d === "object") {
+              app.state.remote = d;
+              renderRemoteAccessUI();
+            }
+          } catch {}
+        });
+
         es.onerror = () => {
+          if (app.sse !== es) return;
           app.sseConnected = false;
+          app.sse = null;
           try { es.close(); } catch {}
           if (app.shuttingDown) {
             setSseStatus("shutdown");
             return;
           }
+          if (app.isRemote) {
+            // 远程断连时先确认是否登录态过期或本机关闭了远程访问
+            fetch("/api/remote/status", { cache: "no-store" })
+              .then((r) => {
+                if (r.status === 401) handleRemoteUnauthorized();
+              })
+              .catch(() => {});
+          }
           setSseStatus("reconnecting");
           clearTimeout(app.sseRetryTimer);
-          const delay = app.sseRetryMs;
+          const jitter = 0.8 + (Math.random() * 0.4);
+          const delay = Math.max(800, Math.round(app.sseRetryMs * jitter));
           app.sseRetryMs = Math.min(10000, Math.round(app.sseRetryMs * 1.5));
           app.sseRetryTimer = setTimeout(connectSSE, delay);
         };
       }
 
+      function healConnectionOnResume(reason) {
+        if (app.shuttingDown) return;
+        const now = Date.now();
+        if ((now - app.lastResumeHealMs) < 2000) return;
+        const hiddenDur = app.hiddenSinceMs > 0 ? (now - app.hiddenSinceMs) : 0;
+        const silentDur = now - (app.lastSseEventAt || 0);
+        const needHeal = reason === "online" || reason === "watchdog" || !app.sseConnected || !app.sse || app.sse.readyState === 2 || hiddenDur > 15000 || silentDur > 45000;
+        if (!needHeal) return;
+        app.lastResumeHealMs = now;
+        app.hiddenSinceMs = 0;
+        app.sseRetryMs = 1200;
+        connectSSE();
+        fetchFullState().catch(() => {});
+      }
+
       /* ---------- 1s Smooth Local Ticker (Absolute Timestamp Driven + Isolated Guards) ---------- */
       function tickTimers() {
-        if (!app.state || app.shuttingDown) return;
-        const delta = Math.max(0, (Date.now() - app.syncWallMs) / 1000);
+        if (!app.state || app.shuttingDown || document.hidden) return;
+        const nowMs = Date.now();
+        const delta = Math.max(0, (nowMs - app.syncWallMs) / 1000);
+        const rlDelta = Math.max(0, (nowMs - (app.rateLimitSyncMs || app.syncWallMs)) / 1000);
+        const pwDelta = Math.max(0, (nowMs - (app.prewarmSyncMs || app.syncWallMs)) / 1000);
         const nowSec = nowServerSec();
+
+        // 65s 静默重连看门狗（后端每 25s 发送具名 ping 事件，超时未收到说明半开断链）
+        if (app.sseConnected && (nowMs - (app.lastSseEventAt || nowMs)) > 65000) {
+          healConnectionOnResume("watchdog");
+        }
 
         try { renderNextScanTick(); } catch {}
 
@@ -5587,7 +7092,7 @@
           document.querySelectorAll("[data-tick-cd]").forEach((el) => {
             const base = el.dataset.tickCd;
             if (base === "") return;
-            const rem = Math.max(0, Number(base) - delta);
+            const rem = Math.max(0, Number(base) - rlDelta);
             el.textContent = rem > 0 ? `冷却 ${fmtDuration(rem)}` : "待重试";
           });
         } catch {}
@@ -5596,18 +7101,17 @@
           document.querySelectorAll("[data-tick-rl-next]").forEach((el) => {
             const base = el.dataset.tickRlNext;
             if (base === "") return;
-            const rem = Math.max(0, Number(base) - delta);
+            const rem = Math.max(0, Number(base) - rlDelta);
             el.textContent = rem > 0 ? `${fmtShortCountdown(rem)}后可补交` : "即将可补交";
           });
         } catch {}
 
         try {
           if (app.state && app.state.rate_limit) {
-            const nowMs = Date.now();
             const rlItems = Array.isArray(app.state.resubmit_queue) ? app.state.resubmit_queue : [];
             const eff = computeEffectiveRateLimit(app.state.rate_limit, nowSec);
             const nextKey = `${eff.count}/${eff.limit}/${eff.atLimit ? 1 : 0}/${rlItems.length}`;
-            if (nextKey !== app._lastRlRenderKey || (nowMs - (app._lastRlTickMs || 0)) >= 5000) {
+            if (nextKey !== app._lastRlRenderKey) {
               renderResubmitQueue();
             }
           }
@@ -5616,7 +7120,7 @@
         try {
           const gitSub = $("gitPrewarmSub");
           if (gitSub && gitSub.dataset.baseAge !== "" && app.state.prewarm && app.state.prewarm.git && !app.state.prewarm.git.running) {
-            const age = Number(gitSub.dataset.baseAge) + delta;
+            const age = Number(gitSub.dataset.baseAge) + pwDelta;
             gitSub.textContent = `同步: ${fmtDuration(age)}前${gitSub.dataset.suffix || ""}`;
           }
         } catch {}
@@ -5662,7 +7166,26 @@
           ) {
             closeQueueDispatchPopover();
           }
+          const wbMenu = $("manualWorkbenchMenu");
+          if (wbMenu && wbMenu.classList.contains("open") && !e.target.closest("#manualWorkbenchSelectWrap")) {
+            closeManualWorkbenchMenu();
+          }
         });
+        if ($("btnManualWorkbench")) {
+          $("btnManualWorkbench").addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleManualWorkbenchMenu();
+          });
+        }
+        if ($("manualWorkbenchMenu")) {
+          $("manualWorkbenchMenu").addEventListener("click", (e) => {
+            const opt = e.target.closest("[data-wb-value]");
+            if (!opt) return;
+            setManualWorkbenchValue(opt.dataset.wbValue || "");
+            closeManualWorkbenchMenu();
+            if ($("btnManualWorkbench")) $("btnManualWorkbench").focus();
+          });
+        }
         $("queueDispatchPopover").addEventListener("click", (e) => {
           const opt = e.target.closest("[data-dispatch-pick-slot]");
           if (!opt || !app.dispatchMenuTarget) return;
@@ -5715,16 +7238,17 @@
         });
 
         $("btnShutdown").addEventListener("click", () => {
+          if (app.isRemote) { toast("远程模式下已禁用宿主机彻底退出", "warn"); return; }
           openConfirm({
             title: "确认彻底退出控制台？",
-            body: "将立即停止轮询循环、2 秒看门狗与本地 Web 服务，并<strong>级联终止所有活跃 agy 进程树及残留 <code>status --wait</code> 子进程</strong>。",
+            bodyHtml: "将立即停止轮询循环、2 秒看门狗与本地 Web 服务，并<strong>级联终止所有活跃 agy 进程树及残留 <code>status --wait</code> 子进程</strong>。",
             confirmLabel: "彻底退出",
             danger: true,
             onConfirm: async () => {
               app.shuttingDown = true;
               stopTaskLogPolling();
               const res = await apiRequest("/api/control/shutdown", { method: "POST" });
-              if (app.sse) { try { app.sse.close(); } catch {} }
+              closeSSE();
               setSseStatus("shutdown");
               showBanner("后台监控引擎与关联进程树已安全停止，本窗口现可直接关闭。", { danger: true, retry: false });
               if (app.state) { app.state.status = "stopped"; renderHeader(); }
@@ -5774,9 +7298,9 @@
         $("slotsGrid").addEventListener("click", (e) => {
           const copyEl = e.target.closest("[data-copy]");
           if (copyEl && copyEl.dataset.copy) {
-            if (navigator.clipboard) {
-              navigator.clipboard.writeText(copyEl.dataset.copy).then(() => toast(`已复制题号：${copyEl.dataset.copy}`, "info", 1800)).catch(() => {});
-            }
+            copyTextSafe(copyEl.dataset.copy).then((ok) => {
+              if (ok) toast(`已复制题号：${copyEl.dataset.copy}`, "info", 1800);
+            });
             return;
           }
           const logBtn = e.target.closest("[data-open-log]");
@@ -5790,7 +7314,7 @@
             const tid = termBtn.dataset.termTid || "";
             openConfirm({
               title: `确认终止并释放槽位 #${slotIdx}？`,
-              body: `将强制结束槽位 #${slotIdx}（<code class="mono">${escHtml(tid)}</code>）对应的 <code>agy</code> 进程树与残留 <code>status --wait</code> 子进程。`,
+              bodyHtml: `将强制结束槽位 #${escHtml(String(slotIdx))}（<code class="mono">${escHtml(tid)}</code>）对应的 <code>agy</code> 进程树与残留 <code>status --wait</code> 子进程。`,
               confirmLabel: "终止槽位",
               danger: true,
               onConfirm: async () => {
@@ -6037,6 +7561,7 @@
         });
         $("btnCheckUpdateNow").addEventListener("click", () => checkForUpdates(true));
         $("btnApplyHotUpdate").addEventListener("click", () => {
+          if (app.isRemote) { toast("远程模式下已禁用宿主机热更新重启", "warn"); return; }
           const upd = (app.state && app.state.update_info) || {};
           const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
           openConfirm({
@@ -6050,6 +7575,28 @@
 
         // GitHub Account & Tier modal controls (independent dialogs)
         $("btnGithubAccount").addEventListener("click", openGithubModal);
+        if ($("ghAccountsList")) {
+          $("ghAccountsList").addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-gh-switch]");
+            if (btn && !btn.disabled) switchGithubAccount(btn.getAttribute("data-gh-switch"));
+          });
+        }
+        // Global capture-phase avatar error fallback (replaces inline onerror for XSS safety)
+        document.addEventListener("error", (e) => {
+          const img = e.target;
+          if (!img || img.tagName !== "IMG" || img.dataset.ghAvatar !== "1") return;
+          const fb = img.dataset.fallbackSrc || "";
+          if (fb && !img.dataset.fbTried) {
+            img.dataset.fbTried = "1";
+            const safeFb = safeHttpUrl(fb, { httpsOnly: true });
+            if (safeFb) {
+              img.src = safeFb;
+              return;
+            }
+          }
+          img.style.display = "none";
+          if (img.nextElementSibling) img.nextElementSibling.style.display = "inline";
+        }, true);
         if ($("userTierPill")) $("userTierPill").addEventListener("click", openTierModal);
         $("btnCloseTierModal").addEventListener("click", closeTierModal);
         $("btnTierClose").addEventListener("click", closeTierModal);
@@ -6067,6 +7614,7 @@
         $("btnGhCopyAndOpen").addEventListener("click", copyCodeAndOpenDevice);
         $("btnGhCancelLogin").addEventListener("click", cancelGithubLogin);
         $("btnGhLogout").addEventListener("click", () => {
+          if (app.isRemote) { toast("远程模式下已禁用登出宿主机 GitHub 账号", "warn"); return; }
           const gh = (app.state && app.state.github) || {};
           const login = gh.login || "当前账号";
           openConfirm({
@@ -6078,12 +7626,98 @@
           });
         });
 
-        // Refresh timers immediately when tab/window returns to foreground
+        // Remote mobile monitoring modal & logout controls
+        if ($("btnRemoteAccess")) $("btnRemoteAccess").addEventListener("click", openRemoteModal);
+        if ($("btnCloseRemoteModal")) $("btnCloseRemoteModal").addEventListener("click", closeRemoteModal);
+        if ($("btnRemoteCancel")) $("btnRemoteCancel").addEventListener("click", closeRemoteModal);
+        if ($("remoteModalBackdrop")) {
+          $("remoteModalBackdrop").addEventListener("click", (e) => {
+            if (e.target === $("remoteModalBackdrop")) closeRemoteModal();
+          });
+        }
+        if ($("remoteModeCards")) {
+          $("remoteModeCards").addEventListener("click", (e) => {
+            const card = e.target.closest(".remote-mode-card");
+            if (!card || !card.dataset.mode) return;
+            setRemoteTunnelMode(card.dataset.mode);
+          });
+          $("remoteModeCards").addEventListener("keydown", (e) => {
+            if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"].includes(e.key)) return;
+            const cards = Array.from($("remoteModeCards").querySelectorAll(".remote-mode-card"));
+            const cur = cards.findIndex((c) => c.classList.contains("active"));
+            if (cur < 0 || !cards.length) return;
+            e.preventDefault();
+            const step = (e.key === "ArrowDown" || e.key === "ArrowRight") ? 1 : -1;
+            const next = cards[(cur + step + cards.length) % cards.length];
+            if (next && next.dataset.mode) {
+              setRemoteTunnelMode(next.dataset.mode);
+              next.focus();
+            }
+          });
+        }
+        if ($("btnRemoteRefresh")) $("btnRemoteRefresh").addEventListener("click", () => refreshRemoteStatus(false));
+        if ($("btnRemoteSave")) $("btnRemoteSave").addEventListener("click", () => saveRemoteConfig());
+        if ($("btnRemoteRestartTunnel")) {
+          $("btnRemoteRestartTunnel").addEventListener("click", () => saveRemoteConfig({ enabled: true, restart_tunnel: true }));
+        }
+        if ($("btnRegenRemotePw")) {
+          $("btnRegenRemotePw").addEventListener("click", () => {
+            openConfirm({
+              title: "确认重置远程访问密码？",
+              body: "将立即生成新的 12 位随机密码并吊销所有已登录的手机远程会话。",
+              confirmLabel: "立即重置",
+              danger: false,
+              onConfirm: () => saveRemoteConfig({ regenerate_password: true }),
+            });
+          });
+        }
+        if ($("btnClearRemoteToken")) {
+          $("btnClearRemoteToken").addEventListener("click", () => saveRemoteConfig({ clear_token: true }));
+        }
+        if ($("btnCopyRemoteUrl")) {
+          $("btnCopyRemoteUrl").addEventListener("click", async () => {
+            const url = ($("remotePublicUrlLink") && $("remotePublicUrlLink").textContent) || "";
+            if (await copyTextSafe(url)) toast("已复制手机远程访问网址", "success", 2200);
+            else toast("复制失败，请手动长按复制", "warn");
+          });
+        }
+        if ($("btnCopyGenPw")) {
+          $("btnCopyGenPw").addEventListener("click", async () => {
+            const pw = ($("remoteGenPwValue") && $("remoteGenPwValue").textContent) || "";
+            if (await copyTextSafe(pw)) toast("已复制随机远程密码", "success", 2200);
+            else toast("复制失败，请手动复制", "warn");
+          });
+        }
+        if ($("btnCopyCfInstall")) {
+          $("btnCopyCfInstall").addEventListener("click", async () => {
+            const cmd = ($("remoteInstallCmd") && $("remoteInstallCmd").textContent) || "winget install Ngrok.Ngrok";
+            if (await copyTextSafe(cmd)) toast("已复制客户端安装命令", "success", 2200);
+            else toast("复制失败，请手动复制", "warn");
+          });
+        }
+        if ($("btnRemoteLogout")) {
+          $("btnRemoteLogout").addEventListener("click", logoutRemoteSession);
+        }
+
+        // Refresh timers & heal stale SSE immediately when tab/window/mobile app returns to foreground
         document.addEventListener("visibilitychange", () => {
-          if (document.visibilityState === "visible") tickTimers();
+          if (document.visibilityState === "hidden") {
+            app.hiddenSinceMs = Date.now();
+          } else if (document.visibilityState === "visible") {
+            tickTimers();
+            healConnectionOnResume("visible");
+          }
         });
         window.addEventListener("focus", () => {
           tickTimers();
+          healConnectionOnResume("focus");
+        });
+        window.addEventListener("online", () => {
+          healConnectionOnResume("online");
+        });
+        window.addEventListener("pageshow", () => {
+          tickTimers();
+          healConnectionOnResume("pageshow");
         });
 
         // Escape key closes topmost modal first, otherwise popovers/update/github modal/drawer
@@ -6097,6 +7731,7 @@
             closeUpdateModal();
             closeTierModal();
             closeGithubModal();
+            closeRemoteModal();
             closeSettings();
           }
         });
@@ -6115,7 +7750,7 @@
         }
         applyTheme(normalizeThemeMode(savedMode), { source: "init" });
         wireEvents();
-        fetchFullState().then(() => connectSSE());
+        fetchFullState().catch(() => {}).finally(() => connectSSE());
         setInterval(tickTimers, 1000);
       }
 

@@ -1,6 +1,6 @@
 # Goldbach Watch Console
 
-面向 [Goldbach Proofs](https://www.goldbach.tech) 多研究台的 **Lean 4 自动化抢题攻关与本地桌面/Web 控制台**（`v2.1.0`）。
+面向 [Goldbach Proofs](https://www.goldbach.tech) 多研究台的 **Lean 4 自动化抢题攻关与本地桌面/Web 控制台**（`v2.1.1`）。
 
 核心引擎完全基于 **Python 3.10+ 标准库 + 原生单文件 HTML/CSS/JS** 实现，无需强制安装任何第三方 `pip` 或前端包，开箱即用，并 100% 兼容纯命令行（CLI）模式；Windows 下可选安装 `pywebview` 解锁系统原生 Edge WebView2 桌面窗口、专属紫色图标与 0ms 无感深浅标题栏变色。
 
@@ -16,6 +16,7 @@
   - [多层级预筛与实时止损熔断](#多层级预筛与实时止损熔断)
   - [跨槽位 `.olean` 共享、防 OOM 与 GRH 引擎](#跨槽位-olean-共享防-oom-与-grh-引擎)
   - [429 限流保全与零 Token 自动补交](#429-限流保全与零-token-自动补交)
+  - [远程手机监控与公网穿透](#远程手机监控与公网穿透)
 - [命令行参数速查](#命令行参数速查)
   - [Web 控制台服务 (`web_server.py`)](#web-控制台服务-web_serverpy)
   - [调度核心与纯 CLI 模式 (`watch_tasks.py`)](#调度核心与纯-cli-模式-watch_taskspy)
@@ -30,22 +31,26 @@
 ## 核心功能一览
 
 - **11 研究台极速防 429 轮询**：进程内单连接 HTTPS Keep-Alive + 内存 `manifest` 缓存（与官方 CLI 缓存互通）+ `18 req/min` 客户端令牌桶自适应错峰，单轮扫描降至 **~0.5~1s**，轮询间隔最低支持 **`10s`**，长期挂机零 `429`。
-- **智能预筛、预期实得分拦截与实时止损**：
-  - 支持“难度：简单 / 中等 / 困难”精确标签直通放行、前置依赖未完成硬过滤、研究级/前沿开放猜想拦截；
+- **智能预筛、预期实得分拦截与全链路 0-Token 待核验熔断**：
+  - 支持“难度：简单 / 中等 / 困难”精确标签直通放行、前置依赖未完成硬过滤、`hard_flag` 超难题全链路过滤（常规轮询与一键「扫存量题」口径统一）及研究级/前沿开放猜想拦截；
   - 接入 `v3 show` 与平台分段计分规则，0-Token 拦截折算归零题与低于门槛的题目（可配置放行 0 分题或自定义最低预期实得分）；
-  - 全链路四层 `pending_verifications > 0` 熔断（预筛层、启动前 Python 熔断层、`report`/`renew-report` 执行层、后台在途巡检层），发现他人抢先提交或题目关闭立即切断止损。
+  - 接入官网公开只读实时接口（`GET {site}{prefix}/api/task?lemma={id}`，内置 18s LRU 缓存与 429 自动冷却），实现预筛、派发前复核、排队巡检、在途巡检与存量扫荡全链路 **0-Token 拦截 `pending_verifications > 0`**，并配合 **5 分钟短期冷却表**防止短时间重复撞同一题；
 - **多槽位并行攻关与极速 Lean 4 校验**：
-  - 支持 `1~8` 槽位独立 `git worktree` 并行攻关，面板一键增减槽位数（防误删活跃槽位，扩容自动从队列补位）；
-  - [fast_check.py](fast_check.py) 内置 `<0.1s` 纯静态前置拦截、OS 内核级跨进程构建锁（强杀自动释放无僵尸锁）、小依赖 `lean.exe -o` 跳过 `lake` 20k trace 扫描与主仓 `.olean` **0 秒跨槽位复用**，彻底告别多槽并发 OOM 与 `.trace` 冲突；
+  - 支持 `1~8` 槽位独立 `git worktree` 并行攻关，面板一键增减槽位数（防误删活跃槽位，扩容自动从队列补位），底层采用 OS 级跨进程槽位互斥锁；
+  - [fast_check.py](fast_check.py) 内置 `<0.1s` 纯静态前置拦截（支持 Lean 4 嵌套块注释与字符字面量词法剥离）、OS 内核级跨进程构建锁（超时与异常整树强杀无孤儿进程）、小依赖 `lean.exe -o` 跳过 `lake` 20k trace 扫描与基于传递复合指纹（`v2 .fastsha`）的主仓 `.olean` **0 秒跨槽位复用**（自动清理槽位过期 `.olean` 防 Shadowing）；
   - 支持主仓预编译 GRH 库（`import Main`）只读零冲突共享，按“常规优先、受阻再启”两段式纪律精准注入攻关提示词。
 - **等待态自动让位与持久化接力队列**：
   - 排队有题时，已完成直传进入 `status_waiting` 的槽位自动让位，将剩余 10 分钟核验移交独立的后台静默核验池，立即投入下一题攻关且不丢战绩；
   - 溢出接力队列原子持久化至本地（重启与热更新后自动恢复），支持按题号手动检索入队、指定空闲槽位派发、置顶与上限控制，后台独立线程自动清理已关闭/已有人提交的失效题。
-- **429 限流保全与零 Token 自动补交**：遭遇 `429: network_submission_limit` 时自动保全成品分支与提交记录至独立待补交槽并释放攻关槽位，按平台近 60 分钟 12 题滑动窗口自动零 Token 静默补交。
+- **429 限流保全与零 Token 自动补交**：遭遇 `429: network_submission_limit` 时自动保全成品分支与提交记录至独立待补交槽并释放攻关槽位，按平台近 60 分钟 12 题滑动窗口自动零 Token 静默补交（带瞬时错误指数退避重试与 0-Token 交前复核）。
+- **远程手机监控与公网穿透（出门免 VPN 随时掌控）**：
+  - 支持电脑端一键启停，内置 **ngrok 固定域名（推荐 · 无黑框自动拉起与退出清理）**、Cloudflare 临时链接、Cloudflare Tunnel Token 与自建反代 4 种模式；
+  - 严格区分本机免密直连与经反代/隧道进入的远程流量，远程访问强制 PBKDF2 密码锁 + HMAC Cookie 鉴权 + 防爆破锁定 + 登出 2 秒即时 SSE 断流，并物理禁止远程触发彻底退出、修改远程设置、热更新、GitHub 账号变更与站点篡改；
+  - 深度适配 iPhone Safari 竖屏与「添加到主屏幕」PWA 独立模式（安全区留白、防横向溢出、局部日志滚底不拽屏）。
 - **原生桌面控制台体验与 GitHub 账号全链路同步**：
-  - 顶栏一键快捷切换模型与思考强度（自动动态拉取 `agy models`）、三形态昼夜主题循环（`浅色 → 深色 → 按时间自动 07:00/19:00`）、双模型组剩余额度仪表盘、独立「分段计分与档位进度」弹窗；
-  - 顶栏显示 GitHub 圆形头像（内置同源缓存代理，零 Token 透传），支持网页内一键切号、Device Flow 绑定账号/授权 90 天通行证、退出登录并同步至做题程序与空闲槽位；
-  - Windows 下安装可选 `pywebview` 后优先以原生 Edge WebView2 默认最大化窗口运行，带多尺寸紫色叠层专属图标与 `DwmSetWindowAttribute` 0ms 无感标题栏变色，并支持程序内检查 GitHub Release 一键无感热更新。
+  - 顶栏一键快捷切换模型与思考强度（自动动态拉取 `agy models`）、三形态昼夜主题循环（`浅色 → 深色 → 按时间自动 07:00/19:00`）、双模型组剩余额度仪表盘、对齐官网全站贡献榜的「分段计分与档位进度」弹窗；
+  - 顶栏显示 GitHub 圆形头像（内置同源缓存代理，零 Token 透传），支持网页内一键切号、Device Flow 绑定账号/授权 90 天通行证、退出登录并同步至做题程序与空闲槽位；全部弹窗采用固定头尾 + 中间独立滚动布局并防背景滚轮穿透；
+  - Windows 下安装可选 `pywebview` 后优先以原生 Edge WebView2 默认最大化窗口运行，带多尺寸紫色叠层专属图标与 `DwmSetWindowAttribute` 0ms 无感标题栏变色，并支持程序内检查 GitHub Release 一键无感热更新（官方 HTTPS 域名白名单 + 语法预检 + 失败自动回滚）。
 
 ---
 
@@ -106,9 +111,9 @@
 
 | 区域 | 功能说明 |
 | --- | --- |
-| **顶部控制栏** | 启动/暂停轮询、立即扫描、一键「扫存量题」、打开设置抽屉、模型与思考强度快捷浮层菜单、版本徽章（热更新入口）、**分段计分与档位胶囊**、**GitHub 账号头像胶囊**、三形态日夜按钮、`彻底退出`（级联清理全部关联进程并秒释放端口） |
+| **顶部控制栏** | 启动/暂停轮询、立即扫描、一键「扫存量题」、打开设置抽屉、**远程手机监控配置入口**（仅本机可见；远程会话显示「远程模式」徽章与「锁定退出」）、模型与思考强度快捷浮层菜单、版本徽章（热更新入口）、**分段计分与档位胶囊**、**GitHub 账号头像胶囊**、三形态日夜按钮、`彻底退出`（级联清理全部关联进程并秒释放端口） |
 | **三形态日夜主题** | 单按钮循环切换：`浅色`（太阳）→ `深色`（月亮）→ `自动日夜`（带 `A` 微标，本地时间 `07:00~19:00` 浅色、`19:00~次日 07:00` 深色，每 60 秒无感跨界切换） |
-| **分段计分与档位弹窗** | 点击顶栏黄色档位胶囊打开，实时拉取 `/api/v1/scoring-tiers` 展示全研究台总分、当前档位、全额/折算/归零规则、升级下一档位进度条与完整 4 档对照表 |
+| **分段计分与档位弹窗** | 点击顶栏档位胶囊打开，直连官网全站贡献榜口径对齐个人总分，并实时拉取 `/api/v1/scoring-tiers` 展示当前档位、全额/折算/归零规则、升级下一档位进度条与完整 4 档对照表 |
 | **GitHub 账号弹窗** | 点击顶栏头像胶囊打开，支持多账号一键切换、Device Flow 绑定新账号 / 单独授权平台通行证、手动重同步空闲槽位 Git 署名与安全登出（有活跃攻关槽位时自动拦截防撞车） |
 | **账号额度与战绩总览** | 实时展示双模型组（5h 窗口与周窗口）剩余百分比、重置时间、本次挂机 `ACCEPTED` / 累计实得分 / Token 消耗明细 |
 | **并行攻关槽位面板** | 卡片式实时展示每个槽位当前题号、实得分、状态（待命 / 攻关中 / 等待核验 / 已让位）、精确绝对时间戳耗时、流式日志抽屉入口与单槽手动终止按钮；标题栏支持一键增减 `1~8` 槽位 |
@@ -142,11 +147,14 @@
 
 调度引擎按以下严格优先级过滤候选题目，避免无效烧 Token：
 
-1. **已关闭 / 已证 / 待核验硬拦截**（最高优先级，高于一切直通标签）：只要 `pending_verifications > 0`（除非显式开启 `allow_pending`）即立刻拦截；
+1. **已关闭 / 已证 / 待核验与 5 分钟短期冷却硬拦截**（最高优先级，高于一切直通标签）：
+   - 通过官网公开只读接口 `GET {site}{prefix}/api/task?lemma={id}`（18s 有界 LRU 缓存 + 429 自动冷却）0-Token 核查实时 `pending_verifications`、`proved`、`resolved`、`claims_closed`；
+   - 只要 `pending_verifications > 0`（除非显式开启 `allow_pending`）即立刻拦截，并自动写入 **5 分钟短期冷却表**（有界上限 1024 条），冷却期内跳过该题免重复撞车；
 2. **前置依赖硬过滤**：即使题面含“难度：简单 / 中等 / 困难”直通标签，只要前置依赖尚未证完也一律跳过；
 3. **v3 预期实得分 0-Token 门禁**：调用带 18s 缓存的 `v3 show` 检查折算后的 `expected_points`，默认跳过 `0` 分结算题（可在设置中打开「允许放行实际 0 分结算题」或提高「最低预期实得分」门槛）；
-4. **“难度：简单 / 中等 / 困难”直通规则** vs 研究级 / 前沿难题拦截；
-5. **全生命周期在途熔断**：拉起 `agy` 前 Python 层再做一次 0-Token 前置复核；攻关期间不仅 `report` 与每次 `renew-report` 检查 `pending_verifications`，后台独立巡检线程也会定时通过 `v3 show` 核查在途未提交槽位，一旦被抢先立即切断释放槽位。
+4. **`hard_flag` 超难题与开放挑战题硬拦截**：高于中文难度直通标签，常规轮询、派发前复核与一键「扫存量题」三处口径统一；
+5. **“难度：简单 / 中等 / 困难”直通规则** vs 研究级 / 前沿难题拦截；
+6. **全生命周期在途熔断**：拉起 `agy` 前 Python 层再做一次冷却表 + 官网只读接口 + `v3 show` 复核；攻关期间不仅 `report`/`renew-report` 执行层检查 `pending_verifications`（触发熔断后同步登记 5 分钟冷却），后台独立巡检线程也会定期通过官网只读接口核查在途未提交槽位、溢出接力队列与 429 待补交槽，一旦被他人抢先提交立即切断止损。
 
 ### 跨槽位 `.olean` 共享、防 OOM 与 GRH 引擎
 
@@ -165,6 +173,21 @@
 
 - 当 `agy` 证明校验通过并本地提交后，若直传遭遇 `429: network_submission_limit`，监控引擎立即保存其 commit 与分支信息至独立待补交槽，并释放攻关槽位继续做新题；
 - 后台线程追踪近 60 分钟 `ACCEPTED` 滑动窗口（上限 12 题，持久化防重启丢失），同时定期核查待补交题目是否已被他人通过或关闭；配额恢复瞬间由 Python 直接调用本地 `goldbach_cli.py submit` 完成静默补交，全程 **0 Token 消耗**。
+
+### 远程手机监控与公网穿透
+
+点击本机控制台顶栏 **「远程监控」** 按钮即可零命令行开启手机远程查看与操作（出门使用蜂窝流量直连，不占用手机 VPN）：
+
+- **4 种穿透模式（按需切换）**：
+  1. **ngrok 固定域名（推荐 · 自动静默拉起）**：安装 `ngrok`（`winget install Ngrok.Ngrok` 或将 `ngrok.exe` 放入项目 `tools/` 目录，并执行一次 `ngrok config add-authtoken <Token>`），在弹窗填入个人固定域名即可；控制台启动时自动无黑框静默拉起并在退出时彻底回收进程树；
+  2. **一键免账号 Cloudflare 临时链接**：安装 `cloudflared`（`winget install Cloudflare.cloudflared` 或放入 `tools/cloudflared.exe`），自动分配 HTTPS 公网链接；
+  3. **Cloudflare 固定域名 Tunnel Token**：通过环境变量安全传递 `TUNNEL_TOKEN` 绑定自有域名，Token 永不暴露在命令行参数或前端；
+  4. **仅开放远程鉴权（自建反代模式）**：不拉起内置穿透进程，配合自建 `frp` / `Caddy` / `Nginx` 使用。
+- **纵深安全护栏**：
+  - 仅本机回环 IP（`127.0.0.1` / `::1`）且无反向代理头、且 `Host` 严格匹配本机端口时判定为本机直连免密；其余所有流量强制进入登录页；
+  - 首次启用未手动填写密码时自动生成 12 位高强度随机口令（仅展示一次），本机 `remote_config.json`（已在 `.gitignore` 中）仅存 `PBKDF2-HMAC-SHA256` 哈希与 `HMAC-SHA256` 会话签名密钥；
+  - 支持连续输错 5 次锁定 60 秒（含防爆破字典上限与全局阈值）、登出立即服务端吊销 Cookie 并在 2 秒内断开对应 SSE 推送流、本地与远程 POST 请求均校验同源 CSRF 头；
+  - 远程会话物理拦截高危端点（`403 Forbidden`）：禁止「彻底退出」、禁止修改远程设置/重启隧道、禁止程序内热更新、禁止 GitHub 登出/切号/绑定/同步、禁止修改平台 `site` 地址。
 
 ---
 
@@ -257,6 +280,7 @@ python fast_check.py --warmup [--repo <主仓库路径>]
 | `GOLDBACH_SITE` | `https://www.goldbach.tech` | 覆盖平台站点地址 |
 | `GOLDBACH_WATCH_GITHUB_REPO` | `SeraphinaXaihi/goldbach-watch-console` | 覆盖程序内检查更新与热更新的 GitHub 仓库 |
 | `FAST_CHECK_LEAN_THREADS` | 自动（≤20 GB 内存为 `4`，否则 `6`） | 覆盖 `fast_check.py` 调用 `lean.exe -j` 的线程数（`1~16`） |
+| `FAST_CHECK_MAIN_REPO` | 自动相对定位 `goldbach-work` | 自定义主仓库路径供 `fast_check.py` 跨槽位共享 `.olean` 与 GRH 库 |
 | `ELAN_HOME` | `~/.elan` | 自定义 `elan` 工具链安装目录 |
 | `XDG_CACHE_HOME` / `XDG_STATE_HOME` | `~/.cache` / `~/.local/state` | 覆盖官方 CLI 缓存与认证态存放位置 |
 | `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` | 未设置 | 存在任意代理变量时，轮询自动平滑回退官方 CLI 通道 |
@@ -271,7 +295,9 @@ python fast_check.py --warmup [--repo <主仓库路径>]
 | `.watch_tasks_rate_state.json` | 近 60 分钟 12 题滑动窗口与 429 待补交槽持久化状态 |
 | `.watch_tasks_overflow_queue.json` | 溢出接力队列持久化数据 |
 | `.watch_tasks_ui_theme.json` | 浅色 / 深色 / 自动日夜模式持久化状态 |
-| `.fast_check_olean_build.lock` | `fast_check.py` 跨进程 OS 内核级 `.olean` 构建锁 |
+| `remote_config.json` | 远程手机监控配置（PBKDF2 密码哈希、穿透模式、ngrok 固定域名或 Tunnel Token，仅存本机） |
+| `tools/ngrok.exe` / `tools/cloudflared.exe` | 可选：本地免安装放置的公网穿透客户端可执行文件 |
+| `.watch_tasks_agy.lock*` / `.fast_check_olean_build.lock` | 跨进程 OS 内核级槽位锁与 `.olean` 构建锁 |
 | `watch_tasks_logs/` | 单题流式攻关日志文件目录 |
 | `console_startup.log` | 仅在控制台启动失败或发生未捕获异常时写入，正常启动不生成 |
 | `goldbach-worktrees/` | 并行模式下自动创建的 `slot-1` ~ `slot-N` 与 `resubmit-runner` 独立工作区 |
@@ -280,20 +306,21 @@ python fast_check.py --warmup [--repo <主仓库路径>]
 
 ## 本地 HTTP / SSE 接口概览
 
-服务严格仅绑定本机回环 `http://127.0.0.1:<port>`，不对外暴露任何网络端口，亦不向前端或日志透传任何 GitHub Token 或平台通行证。
+- **本地 HTTP 服务仅绑定 `127.0.0.1:<port>`**（开启远程手机监控后通过内置隧道或本机反代转发，并对所有远程请求强制密码认证与高危接口 `403` 物理隔离），绝不向前端或日志透传任何 GitHub Token、平台通行证或 Tunnel Token。
 
 <details>
 <summary>展开查看主要 REST 与 SSE 接口列表</summary>
 
 - **页面与静态资源**：`GET /`、`GET /manifest.webmanifest`、`GET /favicon.svg`、`GET /favicon.ico`、`GET /favicon.png`
-- **健康检查与实时流**：`GET /api/health`、`GET /api/state`、`GET /api/events`（SSE，带 15s 心跳）
+- **健康检查与实时流**：`GET /api/health`、`GET /api/state`、`GET /api/events`（SSE，带 25s 具名 `ping` 心跳与登出/停机 2s 即时断流）
 - **日志查阅**：`GET /api/logs/list`、`GET /api/logs/content?file=<name>&offset=<n>`（严格防路径穿越校验）
-- **运行控制与配置**：`POST /api/control/start`、`POST /api/control/pause`、`POST /api/control/resume`、`POST /api/control/scan`、`POST /api/control/shutdown`、`POST /api/config`、`POST /api/ui/theme`
+- **运行控制与配置**：`POST /api/control/start`、`POST /api/control/pause`、`POST /api/control/resume`、`POST /api/control/scan`、`POST /api/control/shutdown`（仅本机）、`POST /api/config`、`POST /api/ui/theme`
 - **槽位、队列与存量扫荡**：`POST /api/slots/<n>/terminate`、`POST /api/overflow/remove`、`POST /api/overflow/prioritize`、`POST /api/queue/dispatch`、`POST /api/queue/add_by_id`、`POST /api/tasks/scan_dispatch`
 - **预热、配额与模型目录**：`POST /api/prewarm/git`、`POST /api/prewarm/lean`、`POST /api/quota/refresh`、`POST /api/models/refresh`
 - **429 待补交**：`POST /api/resubmit/trigger`、`POST /api/resubmit/remove`
-- **GitHub 账号与头像代理**：`GET /api/github/status`、`GET /api/github/avatar`、`POST /api/github/switch`、`POST /api/github/logout`、`POST /api/github/login/start`、`POST /api/github/login/cancel`、`POST /api/github/sync`
-- **版本检查与热更新**：`GET /api/update/check`、`POST /api/update/apply`
+- **GitHub 账号与头像代理**：`GET /api/github/status`、`GET /api/github/avatar`、`POST /api/github/switch`（仅本机）、`POST /api/github/logout`（仅本机）、`POST /api/github/login/start`（仅本机）、`POST /api/github/login/cancel`（仅本机）、`POST /api/github/sync`（仅本机）
+- **远程手机监控与鉴权**：`GET /api/remote/status`、`POST /api/remote/config`（仅本机）、`POST /api/remote/restart-tunnel`（仅本机）、`POST /api/remote/login`、`POST /api/remote/logout`
+- **版本检查与热更新**：`GET /api/update/check`、`POST /api/update/apply`（仅本机）
 
 </details>
 
