@@ -1177,6 +1177,93 @@
       margin: 4px 6px;
       background: var(--border);
     }
+    /* Unified Custom Dropdown (fixed floating menu to avoid drawer/modal clipping) */
+    .ui-select-wrap {
+      position: relative;
+      display: inline-flex;
+      min-width: 0;
+    }
+    .field .ui-select-wrap {
+      width: 100%;
+    }
+    .ui-select-trigger {
+      width: 100%;
+      height: 34px;
+      padding: 0 10px 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+      min-width: 0;
+      transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .panel-toolbar .ui-select-trigger {
+      height: 32px;
+    }
+    .ui-select-trigger:hover:not(:disabled) {
+      background: var(--surface-hover);
+      border-color: var(--border-strong);
+    }
+    .ui-select-trigger[aria-expanded="true"],
+    .ui-select-trigger:focus-visible {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .ui-select-trigger:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .ui-select-label {
+      flex: 1;
+      min-width: 0;
+      text-align: left;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ui-select-chev {
+      flex-shrink: 0;
+      color: var(--text-muted);
+      transition: transform 0.16s ease, color 0.15s ease;
+    }
+    .ui-select-trigger[aria-expanded="true"] .ui-select-chev {
+      transform: rotate(180deg);
+      color: var(--accent);
+    }
+    .ui-select-menu {
+      position: fixed;
+      z-index: 230;
+      min-width: 160px;
+      max-height: 280px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 5px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-float);
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+      pointer-events: none;
+      transition: opacity 0.14s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .ui-select-menu.open-up {
+      transform: translateY(4px) scale(0.985);
+    }
+    .ui-select-menu.open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
     .queue-add-bar .btn {
       flex: 0 0 auto;
       height: 30px;
@@ -1461,6 +1548,15 @@
       gap: 8px;
       flex-wrap: wrap;
     }
+    #pane-taskLog .toolbar-left {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    #taskLogSelectWrap {
+      flex: 1 1 420px;
+      min-width: 360px;
+      max-width: 640px;
+    }
     .input, .select {
       height: 30px;
       padding: 0 10px;
@@ -1578,6 +1674,7 @@
     }
     table.hist-table {
       width: 100%;
+      min-width: 960px;
       border-collapse: collapse;
       font-size: 12.5px;
     }
@@ -1586,7 +1683,7 @@
       top: 0;
       z-index: 2;
       text-align: left;
-      padding: 10px 12px;
+      padding: 10px 10px;
       background: var(--surface-subtle);
       color: var(--text-muted);
       font-size: 11.5px;
@@ -1595,12 +1692,31 @@
       white-space: nowrap;
     }
     table.hist-table td {
-      padding: 9px 12px;
+      padding: 8px 10px;
       border-bottom: 1px solid var(--border);
       vertical-align: middle;
     }
+    table.hist-table .col-time { width: 112px; white-space: nowrap; }
+    table.hist-table .col-desk { width: 1%; white-space: nowrap; }
+    table.hist-table .col-task { min-width: 260px; max-width: 420px; }
+    table.hist-table .col-model { width: 1%; white-space: nowrap; }
+    table.hist-table .col-status { width: 1%; white-space: nowrap; }
+    table.hist-table .col-pts { width: 64px; white-space: nowrap; text-align: right; }
+    table.hist-table .col-dur { width: 72px; white-space: nowrap; text-align: right; }
+    table.hist-table .col-tok { min-width: 185px; max-width: 235px; }
+    table.hist-table .col-act { width: 62px; white-space: nowrap; text-align: center; }
+    .hist-task-id {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: break-word;
+      word-break: normal;
+      line-height: 1.4;
+      font-weight: 600;
+    }
     table.hist-table tbody tr:hover { background: var(--surface-hover); }
-    .tok-breakdown { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .tok-breakdown { font-size: 11px; color: var(--text-muted); margin-top: 2px; line-height: 1.35; }
 
     /* Settings Drawer */
     .drawer-backdrop {
@@ -2674,7 +2790,9 @@
       }
       #logSearchInput,
       #histSearchInput,
-      #taskLogSelect {
+      #taskLogSelect,
+      #taskLogSelectWrap,
+      #histStatusFilterWrap {
         width: 100% !important;
         min-width: 0 !important;
         max-width: 100% !important;
@@ -2786,9 +2904,9 @@
             <span class="dot"></span>
             <span id="engineStatusText">连接中...</span>
           </span>
-          <span id="ssePill" class="pill pill-amber" title="服务器实时推送状态">
+          <span id="ssePill" class="pill pill-amber" title="后台实时推送连接状态">
             <span class="dot"></span>
-            <span id="sseText">SSE 连接中</span>
+            <span id="sseText">实时连接中</span>
           </span>
           <div id="modelQuickPill" class="model-quick-pill" title="快捷切换模型与思考强度（下一题生效）">
             <div class="popover-anchor">
@@ -2824,7 +2942,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
           <span>立即扫描</span>
         </button>
-        <button id="btnScanBacklog" class="btn" type="button" title="检索所有开放、无人做且前置依赖已证完的存量题（中文题面含 难度：简单 / 中等 / 困难，不限积分），自动派发至空闲槽位攻关">
+        <button id="btnScanBacklog" class="btn" type="button" title="扫描当前开放且无人待核验的存量可做题，自动派发至空闲槽位攻关">
           <svg id="backlogSpinIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
           <span id="btnScanBacklogText">扫存量题</span>
         </button>
@@ -2839,7 +2957,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.56-.29-5.25-1.28-5.25-5.7 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.06 11.06 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.43-2.69 5.41-5.26 5.69.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
           <span>绑定 GitHub</span>
         </button>
-        <button id="btnRemoteAccess" class="btn" type="button" title="开启或配置手机远程监控与 Cloudflare Tunnel 公网穿透">
+        <button id="btnRemoteAccess" class="btn" type="button" title="配置手机远程访问与公网穿透">
           <span id="remoteBtnDot" class="remote-dot"></span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
           <span id="btnRemoteAccessText">远程监控</span>
@@ -2874,7 +2992,7 @@
           </div>
           <div class="card-meta">
             <span id="quotaUpdated" class="tabular">未刷新</span>
-            <button id="btnRefreshQuota" class="btn btn-sm" type="button" title="调用 agy usage --json 立即刷新额度">
+            <button id="btnRefreshQuota" class="btn btn-sm" type="button" title="立即刷新当前账号剩余额度">
               <svg id="quotaSpinIcon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
               <span>刷新</span>
             </button>
@@ -2937,7 +3055,7 @@
             <div class="prewarm-info">
               <div class="prewarm-title">
                 <span id="gitPrewarmDot" class="dot" style="color:var(--slate)"></span>
-                <span>Git 主仓与热槽位</span>
+                <span>代码仓库与热槽位</span>
                 <span id="gitShaTag" class="tag mono" style="display:none;"></span>
               </div>
               <div id="gitPrewarmSub" class="prewarm-sub tabular">等待预热</div>
@@ -2949,7 +3067,7 @@
             <div class="prewarm-info">
               <div class="prewarm-title">
                 <span id="leanPrewarmDot" class="dot" style="color:var(--slate)"></span>
-                <span>Lean / Mathlib 页缓存</span>
+                <span>Lean 编译器缓存</span>
               </div>
               <div id="leanPrewarmSub" class="prewarm-sub tabular">等待空闲预热</div>
               <div id="leanPrewarmErr" class="prewarm-err" style="display:none;"></div>
@@ -2979,7 +3097,7 @@
               <span class="slot-step-div"></span>
               <span id="slotCountVal" class="slot-step-val tabular" title="当前生效槽位数（1~8）">1</span>
               <span class="slot-step-div"></span>
-              <button id="btnSlotInc" class="slot-step-btn" type="button" aria-label="增加槽位" title="增加并行槽位（上限 8，自动开启并行 worktree 并预热）">
+              <button id="btnSlotInc" class="slot-step-btn" type="button" aria-label="增加槽位" title="增加并行槽位（上限 8，自动开启多槽并行并预热）">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
               </button>
             </div>
@@ -2997,10 +3115,10 @@
           <div class="card-hd">
             <div class="card-title">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
-              <span>429 待补交槽</span>
+              <span>限流待补交槽</span>
             </div>
             <div class="card-meta">
-              <span id="rateLimitPill" class="pill pill-slate tabular" title="近 60 分钟权威核验通过数与自动零 Token 补交配额">近1h通过 0 / 12</span>
+              <span id="rateLimitPill" class="pill pill-slate tabular" title="近 1 小时核验通过数与自动免费补交配额">近1h通过 0 / 12</span>
             </div>
           </div>
           <div class="card-bd">
@@ -3098,9 +3216,13 @@
       <div id="pane-taskLog" class="tab-pane">
         <div class="panel-toolbar">
           <div class="toolbar-left">
-            <select id="taskLogSelect" class="select mono" style="min-width:340px;max-width:520px;">
-              <option value="">请选择或从槽位/战报跳转日志文件...</option>
-            </select>
+            <div id="taskLogSelectWrap" class="ui-select-wrap">
+              <input id="taskLogSelect" type="hidden" value="" />
+              <button id="btnTaskLogSelect" class="ui-select-trigger mono" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="选择单题日志文件">
+                <span id="taskLogSelectLabel" class="ui-select-label">请选择或从槽位/战报跳转日志文件...</span>
+                <svg class="ui-select-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+            </div>
             <button id="btnRefreshLogList" class="btn btn-sm" type="button">刷新列表</button>
             <button id="btnReloadTaskLog" class="btn btn-sm" type="button">从头重读</button>
             <span id="taskLogMeta" class="card-meta tabular"></span>
@@ -3122,19 +3244,13 @@
         <div class="panel-toolbar">
           <div class="toolbar-left">
             <input id="histSearchInput" class="input" type="search" placeholder="搜索题号 / 研究台 / 模型..." style="width:230px;" />
-            <select id="histStatusFilter" class="select">
-              <option value="all">全部终态</option>
-              <option value="ACCEPTED">ACCEPTED</option>
-              <option value="SUPERSEDED">SUPERSEDED</option>
-              <option value="CLOSED">CLOSED</option>
-              <option value="SKIPPED">SKIPPED</option>
-              <option value="REJECTED">REJECTED</option>
-              <option value="PREEMPTED">PREEMPTED</option>
-              <option value="WAIT_TIMEOUT">WAIT_TIMEOUT</option>
-              <option value="TERMINATED">TERMINATED</option>
-              <option value="TIMEOUT">TIMEOUT</option>
-              <option value="ERROR">ERROR</option>
-            </select>
+            <div id="histStatusFilterWrap" class="ui-select-wrap" style="min-width:148px;">
+              <input id="histStatusFilter" type="hidden" value="all" />
+              <button id="btnHistStatusFilter" class="ui-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="按终态筛选历史战报">
+                <span id="histStatusFilterLabel" class="ui-select-label">全部终态</span>
+                <svg class="ui-select-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+            </div>
           </div>
           <div class="toolbar-right">
             <span id="histFilterSummary" class="card-meta tabular">共 0 条记录</span>
@@ -3144,15 +3260,15 @@
           <table class="hist-table">
             <thead>
               <tr>
-                <th>完成时间</th>
-                <th>研究台</th>
-                <th>题号</th>
-                <th>模型 / 强度</th>
-                <th>终态</th>
-                <th>积分</th>
-                <th>耗时</th>
-                <th>Token 拆解</th>
-                <th>操作</th>
+                <th class="col-time">完成时间</th>
+                <th class="col-desk">研究台</th>
+                <th class="col-task">题号</th>
+                <th class="col-model">模型 / 强度</th>
+                <th class="col-status">终态</th>
+                <th class="col-pts">积分</th>
+                <th class="col-dur">耗时</th>
+                <th class="col-tok">Token 拆解</th>
+                <th class="col-act">操作</th>
               </tr>
             </thead>
             <tbody id="historyTbody"></tbody>
@@ -3179,36 +3295,36 @@
       <!-- Group 1: Advanced Scheduling & Overflow Queue -->
       <div class="form-section">
         <div class="form-section-title">高级调度与接力</div>
-        <div class="form-section-note">模型、思考强度与并行槽位数请直接在主界面顶栏及槽位面板快捷调节</div>
+        <div class="form-section-note">常用模型、思考强度与并行槽位数可直接在主界面顶栏和槽位栏快捷调节</div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="cfgAgyModel">自定义模型 ID (agy_model)</label>
-            <input id="cfgAgyModel" class="input mono" type="text" required placeholder="例如 neon 或完整 ID" />
-            <span class="field-hint">支持手填未列出完整 ID · 下一题生效</span>
+            <label for="cfgAgyModel">自定义模型标识</label>
+            <input id="cfgAgyModel" class="input mono" type="text" required placeholder="例如 neon 或完整模型名" />
+            <span class="field-hint">可手填下拉菜单未列出的模型 · 下一题生效</span>
           </div>
           <div class="field">
-            <label for="cfgSubmitModel">平台归因 (submit_model)</label>
-            <input id="cfgSubmitModel" class="input mono" type="text" placeholder="留空自动推导" />
-            <span class="field-hint">提交平台的模型归因 ID · 下一题生效</span>
+            <label for="cfgSubmitModel">提交署名模型</label>
+            <input id="cfgSubmitModel" class="input mono" type="text" placeholder="留空自动匹配" />
+            <span class="field-hint">提交给平台展示的模型署名 · 下一题生效</span>
           </div>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">启用溢出接力队列 (overflow_enabled)</span>
-            <span class="toggle-row-sub">满槽后自动排队并在槽位空出时复核补位；关闭后将立即清空队列</span>
+            <span class="toggle-row-label">启用满槽排队接力</span>
+            <span class="toggle-row-sub">槽位全满时自动排队，空出后自动复核补位；关闭后立即清空当前队列</span>
           </div>
           <label class="switch"><input id="cfgOverflowEnabled" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="form-grid-2">
           <div id="cfgOverflowMaxField" class="field">
-            <label for="cfgOverflowMaxSize">最大排队题数 (overflow_max_size)</label>
+            <label for="cfgOverflowMaxSize">最大排队题数</label>
             <input id="cfgOverflowMaxSize" class="input tabular" type="number" min="0" max="50" step="1" required />
             <span class="field-hint">0 表示不限（范围 0~50）</span>
           </div>
           <div class="field">
-            <label for="cfgWaitTimeout">等待超时 wait_timeout (秒)</label>
+            <label for="cfgWaitTimeout">核验等待上限（秒）</label>
             <input id="cfgWaitTimeout" class="input tabular" type="number" min="0" max="86400" step="1" required />
-            <span class="field-hint">默认 600s；0 表示仅保留新题抢占</span>
+            <span class="field-hint">默认 600 秒；设为 0 则不限时，仍可被新题抢占</span>
           </div>
         </div>
       </div>
@@ -3218,45 +3334,48 @@
         <div class="form-section-title">轮询与预热</div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="cfgMode">轮询模式 (mode)</label>
-            <select id="cfgMode" class="select">
-              <option value="catalogue">catalogue (推荐·增量清单)</option>
-              <option value="tasks">tasks (实时列表)</option>
-            </select>
+            <label for="btnCfgMode">扫描方式</label>
+            <div id="cfgModeWrap" class="ui-select-wrap">
+              <input id="cfgMode" type="hidden" value="catalogue" />
+              <button id="btnCfgMode" class="ui-select-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-label="扫描方式">
+                <span id="cfgModeLabel" class="ui-select-label">增量清单（推荐 · 极速省流）</span>
+                <svg class="ui-select-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              </button>
+            </div>
           </div>
           <div class="field">
-            <label for="cfgInterval">轮询间隔 interval (秒，≥ 10)</label>
-            <input id="cfgInterval" class="input tabular" type="number" min="10" max="86400" step="1" placeholder="10~3600 秒，抢新题推荐 15~20 秒" required />
-            <div class="field-hint">10~3600 秒，抢新题推荐 15~20 秒（本轮扫描结束后再倒计时）</div>
+            <label for="cfgInterval">轮询间隔（秒）</label>
+            <input id="cfgInterval" class="input tabular" type="number" min="10" max="86400" step="1" placeholder="10~3600 秒，抢新题推荐 15 秒" required />
+            <div class="field-hint">最低 10 秒，抢新题推荐 15 秒（每轮扫完后再开始倒计时）</div>
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="cfgMaxPoints">候选积分上限 (max_points)</label>
+            <label for="cfgMaxPoints">题目积分上限</label>
             <input id="cfgMaxPoints" class="input tabular" type="number" min="0" max="100000" step="1" required />
           </div>
           <div class="field">
-            <label for="cfgWorkers">并发拉取线程数 (1~16)</label>
+            <label for="cfgWorkers">并发拉取数（1~16）</label>
             <input id="cfgWorkers" class="input tabular" type="number" min="1" max="16" step="1" required />
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="cfgLimit">tasks 拉取条数 (1~500)</label>
+            <label for="cfgLimit">实时列表拉取条数（1~500）</label>
             <input id="cfgLimit" class="input tabular" type="number" min="1" max="500" step="1" required />
           </div>
           <div class="field">
-            <label for="cfgPrewarmInterval">Git 预热间隔 (秒，0 关闭)</label>
+            <label for="cfgPrewarmInterval">仓库自动同步间隔（秒，0 关闭）</label>
             <input id="cfgPrewarmInterval" class="input tabular" type="number" min="0" max="86400" step="1" required />
           </div>
         </div>
         <div class="form-grid-2">
           <div class="field">
-            <label for="cfgLeanWarmupInterval">Lean 空闲预热间隔 (秒，0 关闭)</label>
+            <label for="cfgLeanWarmupInterval">编译缓存预热间隔（秒，0 关闭）</label>
             <input id="cfgLeanWarmupInterval" class="input tabular" type="number" min="0" max="86400" step="1" required />
           </div>
           <div class="field">
-            <label for="cfgSite">研究台地址 (site)</label>
+            <label for="cfgSite">平台站点地址</label>
             <input id="cfgSite" class="input mono" type="url" required />
           </div>
         </div>
@@ -3267,62 +3386,69 @@
         <div class="form-section-title">预筛与通知开关</div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">允许放行实际 0 分结算题</span>
-            <span class="toggle-row-sub">关闭时将 0-token 自动跳过折算后实得 0 分的题；开启后允许接取并提交 0 分题</span>
+            <span class="toggle-row-label">允许做折算后 0 分的题</span>
+            <span class="toggle-row-sub">关闭时自动跳过结算为 0 分的题；开启后允许正常接取并提交</span>
           </div>
           <label class="switch"><input id="cfgAllowZeroExpectedPoints" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="field" style="margin-bottom:10px;">
-          <label for="cfgMinExpectedPoints">最低预期实得分 (0 表示不设额外高门槛)</label>
+          <label for="cfgMinExpectedPoints">最低预期实得分（0 表示不限）</label>
           <input id="cfgMinExpectedPoints" class="input tabular" type="number" min="0" max="100000" step="1" required />
-          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">设为 &gt;0（如 50 或 200）时仅接取预期实得分 ≥ 该值的题；若上方开启放行 0 分题，则 0 分题仍按开关放行</div>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">设为大于 0（如 50 或 200）时仅接取预期实得分达到该门槛的题目</div>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">允许排队题 (allow_pending)</span>
-            <span class="toggle-row-sub">关闭即为 0-token 前置 + report 双层排队熔断（pending_verifications &gt; 0 立即跳过）</span>
+            <span class="toggle-row-label">允许做他人待核验的题</span>
+            <span class="toggle-row-sub">建议关闭：遇到已有他人提交、正在排队核验的题会自动跳过，避免撞车白忙</span>
           </div>
           <label class="switch"><input id="cfgAllowPending" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">放行研究级/前沿难题 (allow_research)</span>
-            <span class="toggle-row-sub">默认拦截标注研究级与未拆解前沿大定理</span>
+            <span class="toggle-row-label">智能放行可做的研究级题</span>
+            <span class="toggle-row-sub">推荐开启：自动挑选低分、无高难标记且结构清晰的研究级题，含扫存量题</span>
+          </div>
+          <label class="switch"><input id="cfgAllowLowPointResearch" type="checkbox" /><span class="switch-slider"></span></label>
+        </div>
+        <div class="toggle-row">
+          <div class="toggle-row-text">
+            <span class="toggle-row-label">放行全部研究级难题</span>
+            <span class="toggle-row-sub">开启后不再过滤极难研究级与前沿大定理，较耗额度，日常挂机不建议开启</span>
           </div>
           <label class="switch"><input id="cfgAllowResearch" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">放行终极总目标 (allow_target)</span>
-            <span class="toggle-row-sub">允许 role=target 的主目标进入攻关</span>
+            <span class="toggle-row-label">允许攻关终极主目标</span>
+            <span class="toggle-row-sub">开启后会尝试挑战研究台的最终核心定理，难度极高，通常无需开启</span>
           </div>
           <label class="switch"><input id="cfgAllowTarget" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">包含猜想类 ID (include_conjectures)</span>
-            <span class="toggle-row-sub">不过滤 ID 含 conjecture / open / frontier 的题目</span>
+            <span class="toggle-row-label">包含猜想与开放类题目</span>
+            <span class="toggle-row-sub">开启后不再自动跳过带有猜想、开放或前沿特征的题目</span>
           </div>
           <label class="switch"><input id="cfgIncludeConjectures" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">禁用自动预筛 (no_prefilter)</span>
-            <span class="toggle-row-sub">跳过 prepare 预筛，全量直接放行通知</span>
+            <span class="toggle-row-label">关闭发题前自动预筛</span>
+            <span class="toggle-row-sub">开启后跳过快速筛选检查，发现新题直接放行</span>
           </div>
           <label class="switch"><input id="cfgNoPrefilter" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
         <div class="toggle-row">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">仅提醒模式 (notify_only)</span>
-            <span class="toggle-row-sub">发现新题仅复制剪贴板/提醒，不自动启动 agy</span>
+            <span class="toggle-row-label">仅提醒，不自动做题</span>
+            <span class="toggle-row-sub">发现新题时只做提醒并复制题号，不会自动启动 AI 攻关</span>
           </div>
           <label class="switch"><input id="cfgNotifyOnly" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
-        <div class="toggle-row">
+        <div id="cfgNoPopupRow" class="toggle-row" style="display:none;">
           <div class="toggle-row-text">
-            <span class="toggle-row-label">禁用桌面弹窗 (no_popup)</span>
-            <span class="toggle-row-sub">仅提醒模式下不弹 Windows MessageBox</span>
+            <span class="toggle-row-label">关闭桌面系统弹窗</span>
+            <span class="toggle-row-sub">仅提醒模式下不再弹出系统提示框，只在控制台内静默记录</span>
           </div>
           <label class="switch"><input id="cfgNoPopup" type="checkbox" /><span class="switch-slider"></span></label>
         </div>
@@ -3356,7 +3482,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.1.1</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.1.2</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -3364,7 +3490,7 @@
         </div>
         <div id="updStatusHint" style="font-size:12px;color:var(--text-secondary);margin-bottom:8px;"></div>
         <div id="updNotesBox" class="update-notes-box">暂无更新日志</div>
-        <div class="update-safe-tip">安全保护：热更新前自动备份核心文件至 <code>.update_backup/</code>，仅覆盖白名单程序文件，绝不触碰配置、历史战报、日志或 Lean 工作区；若当前存在攻关/核验中的槽位将自动拦截以防误杀。</div>
+        <div class="update-safe-tip">安全保护：更新前会自动备份核心程序文件，仅替换程序本身，绝不影响你的配置、历史战报、日志与本地工作区；有槽位正在做题或核验时会自动拦截，防止中断任务。</div>
       </div>
       <div class="modal-ft" style="justify-content:space-between;">
         <button id="btnCheckUpdateNow" class="btn" type="button">立即检查更新</button>
@@ -3427,7 +3553,7 @@
           </div>
           <div id="ghDeviceMsg" class="gh-device-msg"></div>
         </div>
-        <div class="update-safe-tip">全链路同步说明：绑定或切换账号后将自动同步 <code>gh auth setup-git</code>、做题程序 90 天通行证（<code>auth-v1.json</code>）与仓库本地 Git 提交署名；攻关/核验中槽位活跃时自动禁止切号以防串号，且绝不透传任何 Token。</div>
+        <div class="update-safe-tip">同步说明：绑定或切换账号后，会自动同步 Git 凭据、做题平台 90 天通行证与代码提交署名；有槽位活跃时会自动锁定切号以防串号，且绝不泄露登录凭证。</div>
       </div>
       <div class="modal-ft" style="justify-content:space-between;flex-wrap:wrap;">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -3488,7 +3614,7 @@
           <label class="toggle-row remote-enable-row" for="remoteEnabledToggle">
             <div class="toggle-row-text">
               <span class="toggle-row-label">启用远程手机监控</span>
-              <span class="toggle-row-sub">开启后本机仍免密直连，所有经隧道或反代进入的远程访问均需密码认证</span>
+              <span class="toggle-row-sub">开启后电脑本机仍免密直连，所有经公网进入的手机访问均需密码认证</span>
             </div>
             <span class="remote-switch">
               <input id="remoteEnabledToggle" class="remote-switch-input" type="checkbox" role="switch" />
@@ -3499,53 +3625,53 @@
           </label>
 
           <div class="form-field">
-            <label id="remoteTunnelModeLabel">公网穿透模式</label>
+            <label id="remoteTunnelModeLabel">公网穿透方式</label>
             <input id="remoteTunnelMode" type="hidden" value="quick" />
             <div id="remoteModeCards" class="remote-mode-cards" role="radiogroup" aria-labelledby="remoteTunnelModeLabel">
               <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="ngrok">
                 <span class="remote-mode-radio" aria-hidden="true"></span>
                 <span class="remote-mode-body">
                   <span class="remote-mode-head">
-                    <span>ngrok 固定域名（推荐 · 自动静默拉起）</span>
+                    <span>ngrok 固定域名</span>
                     <span class="remote-mode-tag">推荐</span>
                   </span>
-                  <span class="remote-mode-desc">控制台内置无黑框自动拉起 ngrok 并绑定个人固定域名，退出时自动回收进程</span>
+                  <span class="remote-mode-desc">控制台自动在后台静默启动 ngrok 并绑定你的固定域名，退出时自动清理</span>
                 </span>
               </button>
               <button class="remote-mode-card active" type="button" role="radio" aria-checked="true" data-mode="quick">
                 <span class="remote-mode-radio" aria-hidden="true"></span>
                 <span class="remote-mode-body">
                   <span class="remote-mode-head">
-                    <span>一键免账号 Cloudflare 临时链接</span>
+                    <span>Cloudflare 临时链接（免账号）</span>
                   </span>
-                  <span class="remote-mode-desc">开箱即用，自动分配 HTTPS 公网地址，无需域名或 Cloudflare 账号</span>
+                  <span class="remote-mode-desc">开箱即用，自动生成临时公网网址，无需域名或 Cloudflare 账号</span>
                 </span>
               </button>
               <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="token">
                 <span class="remote-mode-radio" aria-hidden="true"></span>
                 <span class="remote-mode-body">
                   <span class="remote-mode-head">
-                    <span>Cloudflare 固定域名 Tunnel Token</span>
+                    <span>Cloudflare 固定域名（Tunnel Token）</span>
                   </span>
-                  <span class="remote-mode-desc">绑定自有域名与 Tunnel Token，获得永久不变的固定手机访问网址</span>
+                  <span class="remote-mode-desc">绑定自有域名与 Tunnel Token，获得长期不变的固定手机访问网址</span>
                 </span>
               </button>
               <button class="remote-mode-card" type="button" role="radio" aria-checked="false" data-mode="external">
                 <span class="remote-mode-radio" aria-hidden="true"></span>
                 <span class="remote-mode-body">
                   <span class="remote-mode-head">
-                    <span>仅开放远程鉴权（自建反代模式）</span>
+                    <span>自建反向代理（仅开启密码锁）</span>
                   </span>
-                  <span class="remote-mode-desc">不拉起内置穿透，配合自配 frp / Caddy / 手动反向代理使用</span>
+                  <span class="remote-mode-desc">不启动内置穿透，配合你自己的 frp / Caddy / 反向代理使用</span>
                 </span>
               </button>
             </div>
           </div>
 
           <div id="remoteNgrokDomainField" class="form-field" style="display:none;">
-            <label for="remoteNgrokDomain">ngrok 固定域名 <span style="font-weight:500;color:var(--text-muted);">（仅存本机 remote_config.json，不入 Git）</span></label>
+            <label for="remoteNgrokDomain">ngrok 固定域名 <span style="font-weight:500;color:var(--text-muted);">（仅保存在本机，不会上传至 GitHub）</span></label>
             <input id="remoteNgrokDomain" class="input mono" type="text" placeholder="https://your-domain.ngrok-free.dev" autocomplete="off" />
-            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">首次使用请先在本机命令行执行一次 <code>ngrok config add-authtoken &lt;你的Token&gt;</code>；开启后控制台将自动静默拉起。</div>
+            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.45;">首次使用请先在本机命令行执行一次 <code>ngrok config add-authtoken &lt;你的Token&gt;</code>；开启后控制台将自动静默启动。</div>
           </div>
 
           <div id="remoteTokenField" class="form-field" style="display:none;">
@@ -3564,13 +3690,13 @@
           <div class="form-field">
             <label for="remotePasswordInput">远程访问密码 <span id="remotePwStatusTag" style="font-weight:500;color:var(--text-muted);"></span></label>
             <div class="remote-inline-row">
-              <input id="remotePasswordInput" class="input" type="password" placeholder="留空保持原密码（首次开启未填将自动生成随机口令）" autocomplete="new-password" />
-              <button id="btnRegenRemotePw" class="btn btn-sm" type="button" title="立即生成新的 12 位随机口令并吊销旧远程会话">随机重置</button>
+              <input id="remotePasswordInput" class="input" type="password" placeholder="留空保持原密码（首次开启未填将自动生成随机密码）" autocomplete="new-password" />
+              <button id="btnRegenRemotePw" class="btn btn-sm" type="button" title="立即生成新的 12 位随机密码并使旧手机登录失效">随机重置</button>
             </div>
           </div>
         </div>
 
-        <div class="update-safe-tip" style="margin-top:12px;">安全护栏：远程配置仅存本机 <code>remote_config.json</code>（已加入 <code>.gitignore</code>，密码仅存 PBKDF2 哈希，Token 永不回传前端）；连续输错 5 次锁定 60 秒；远程会话物理禁止「彻底退出」与修改远程设置。</div>
+        <div class="update-safe-tip" style="margin-top:12px;">安全说明：远程配置与加密密码仅保存在本机，绝不上传或回传网页；连续输错 5 次将锁定 60 秒；手机远程端会自动禁止「彻底退出」与修改远程设置。</div>
       </div>
       <div class="modal-ft" style="justify-content:space-between;flex-wrap:wrap;">
         <div style="display:flex;gap:8px;">
@@ -3596,6 +3722,9 @@
 
   <!-- Floating Queue Dispatch Popover (Fixed to avoid queue-list scroll clipping) -->
   <div id="queueDispatchPopover" class="queue-dispatch-popover" role="listbox" aria-label="选择目标空闲槽位"></div>
+
+  <!-- Unified Floating Custom Select Menu (Fixed to avoid drawer/modal clipping) -->
+  <div id="uiSelectFloatingMenu" class="ui-select-menu" role="listbox" aria-label="下拉选项"></div>
 
   <!-- Toast Stack -->
   <div id="toastStack" class="toast-stack"></div>
@@ -4183,7 +4312,7 @@
           pill.className = "pill pill-amber";
           txt.textContent = "重连中...";
           if (!app.shuttingDown) {
-            showBanner("与本地后端 SSE 连接断开，正在自动重连（若已关闭后台服务请重新启动）。", { retry: true });
+            showBanner("与后台服务实时连接已断开，正在自动重连（如已退出后台，请重新启动）。", { retry: true });
           }
         }
       }
@@ -4274,6 +4403,142 @@
         btn.setAttribute("aria-expanded", "true");
       }
 
+      const UI_SELECT_STATE = {
+        activeId: null,
+        configs: {
+          cfgMode: {
+            btnId: "btnCfgMode",
+            labelId: "cfgModeLabel",
+            mono: false,
+            options: [
+              { value: "catalogue", label: "增量清单（推荐 · 极速省流）" },
+              { value: "tasks", label: "实时任务列表" },
+            ],
+          },
+          histStatusFilter: {
+            btnId: "btnHistStatusFilter",
+            labelId: "histStatusFilterLabel",
+            mono: false,
+            options: [
+              { value: "all", label: "全部终态" },
+              { value: "ACCEPTED", label: "ACCEPTED" },
+              { value: "SUPERSEDED", label: "SUPERSEDED" },
+              { value: "CLOSED", label: "CLOSED" },
+              { value: "SKIPPED", label: "SKIPPED" },
+              { value: "REJECTED", label: "REJECTED" },
+              { value: "PREEMPTED", label: "PREEMPTED" },
+              { value: "WAIT_TIMEOUT", label: "WAIT_TIMEOUT" },
+              { value: "TERMINATED", label: "TERMINATED" },
+              { value: "TIMEOUT", label: "TIMEOUT" },
+              { value: "ERROR", label: "ERROR" },
+            ],
+          },
+          taskLogSelect: {
+            btnId: "btnTaskLogSelect",
+            labelId: "taskLogSelectLabel",
+            mono: true,
+            options: [
+              { value: "", label: "请选择或从槽位/战报跳转日志文件...", mono: false },
+            ],
+          },
+        },
+      };
+
+      function closeUiSelectMenu() {
+        const prevId = UI_SELECT_STATE.activeId;
+        UI_SELECT_STATE.activeId = null;
+        const menu = $("uiSelectFloatingMenu");
+        if (menu) menu.classList.remove("open", "open-up");
+        if (prevId && UI_SELECT_STATE.configs[prevId]) {
+          const btn = $(UI_SELECT_STATE.configs[prevId].btnId);
+          if (btn) btn.setAttribute("aria-expanded", "false");
+        }
+      }
+
+      function setUiSelectOptions(selectId, options) {
+        const cfg = UI_SELECT_STATE.configs[selectId];
+        if (!cfg) return;
+        cfg.options = Array.isArray(options) ? options : [];
+        const hidden = $(selectId);
+        if (hidden) setUiSelectValue(selectId, hidden.value, { silent: true });
+      }
+
+      function setUiSelectValue(selectId, value, { silent = true } = {}) {
+        const cfg = UI_SELECT_STATE.configs[selectId];
+        const hidden = $(selectId);
+        if (!cfg || !hidden) return;
+        const nextVal = value == null ? "" : String(value);
+        const changed = hidden.value !== nextVal;
+        hidden.value = nextVal;
+        const matched = cfg.options.find((o) => String(o.value) === nextVal);
+        const labelEl = $(cfg.labelId);
+        const btnEl = $(cfg.btnId);
+        const disp = matched ? matched.label : (nextVal || (cfg.options[0] ? cfg.options[0].label : ""));
+        if (labelEl) {
+          labelEl.textContent = disp;
+          const useMono = matched && typeof matched.mono === "boolean" ? matched.mono : (cfg.mono && Boolean(nextVal));
+          labelEl.classList.toggle("mono", useMono);
+        }
+        if (btnEl) btnEl.title = disp;
+        if (!silent && changed) {
+          hidden.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+
+      function toggleUiSelectMenu(selectId) {
+        const cfg = UI_SELECT_STATE.configs[selectId];
+        const hidden = $(selectId);
+        const btn = cfg && $(cfg.btnId);
+        const menu = $("uiSelectFloatingMenu");
+        if (!cfg || !hidden || !btn || !menu || btn.disabled) return;
+        const wasOpen = UI_SELECT_STATE.activeId === selectId && menu.classList.contains("open");
+        closePopovers();
+        if (wasOpen) return;
+
+        const curVal = String(hidden.value ?? "");
+        menu.innerHTML = cfg.options.map((opt) => {
+          const val = String(opt.value ?? "");
+          const sel = val === curVal;
+          const useMono = typeof opt.mono === "boolean" ? opt.mono : (cfg.mono && Boolean(val));
+          return (
+            `<button class="wb-select-opt${sel ? " selected" : ""}" type="button" role="option" aria-selected="${sel ? "true" : "false"}" data-ui-select-val="${escHtml(val)}" title="${escHtml(opt.label)}">` +
+              `<span class="wb-select-opt-name${useMono ? " mono" : ""}">${escHtml(opt.label)}</span>` +
+              `<span style="display:inline-flex;visibility:${sel ? "visible" : "hidden"};">${CHECK_SVG}</span>` +
+            `</button>`
+          );
+        }).join("");
+
+        UI_SELECT_STATE.activeId = selectId;
+        const rect = btn.getBoundingClientRect();
+        const minMenuW = selectId === "taskLogSelect" ? Math.max(rect.width, 460) : Math.max(rect.width, 160);
+        const menuWidth = Math.min(minMenuW, window.innerWidth - 20);
+        menu.style.width = `${Math.round(menuWidth)}px`;
+        menu.style.visibility = "hidden";
+        menu.classList.remove("open-up");
+        menu.classList.add("open");
+
+        const spaceBelow = Math.max(0, window.innerHeight - rect.bottom - 12);
+        const spaceAbove = Math.max(0, rect.top - 12);
+        const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+        const maxH = Math.max(120, Math.min(280, Math.floor(openUp ? spaceAbove : spaceBelow)));
+        menu.style.maxHeight = `${maxH}px`;
+
+        const actualH = Math.min(menu.scrollHeight + 2, maxH);
+        let left = rect.left;
+        if (left + menuWidth > window.innerWidth - 10) {
+          left = Math.max(10, window.innerWidth - menuWidth - 10);
+        }
+        const top = openUp
+          ? Math.max(10, rect.top - actualH - 6)
+          : Math.min(window.innerHeight - 10 - actualH, rect.bottom + 6);
+
+        menu.classList.toggle("open-up", openUp);
+        menu.style.left = `${Math.round(left)}px`;
+        menu.style.top = `${Math.round(top)}px`;
+        menu.style.visibility = "";
+        btn.setAttribute("aria-expanded", "true");
+      }
+
       function closePopovers() {
         app.openPopoverName = null;
         $("modelPopover").classList.remove("open");
@@ -4282,6 +4547,7 @@
         $("btnQuickEffort").setAttribute("aria-expanded", "false");
         closeQueueDispatchPopover();
         closeManualWorkbenchMenu();
+        closeUiSelectMenu();
       }
 
       function togglePopover(name) {
@@ -4320,8 +4586,8 @@
             const count = Array.isArray(models.items) ? models.items.length : 0;
             toast(`已同步 ${count} 个可用模型`, "success", 2800);
           } else {
-            const err = (models && models.error) || (res.data && res.data.error) || "未能读取 agy models";
-            toast(`模型同步失败，使用内置预设：${err}`, "warn", 4200);
+            const err = (models && models.error) || (res.data && res.data.error) || "未能读取可用模型列表";
+            toast(`模型同步失败，使用内置默认列表：${err}`, "warn", 4200);
           }
         } catch (err) {
           toast(`刷新模型列表异常：${err && err.message ? err.message : "网络异常"}`, "error", 4000);
@@ -4343,8 +4609,8 @@
         const isLive = catalog.source === "live";
         const srcText = isLive ? `实时同步 · ${catalog.items.length} 项` : "内置预设";
         const srcTitle = isLive
-          ? `最近从 agy models 同步于 ${catalog.updated_at || "--"}`
-          : (catalog.error ? `内置兜底预设（${catalog.error}）` : "内置兜底预设，点击刷新从 agy models 实时同步");
+          ? `最近实时同步于 ${catalog.updated_at || "--"}`
+          : (catalog.error ? `内置默认列表（${catalog.error}）` : "内置默认列表，点击刷新以同步最新可用模型");
 
         let html = `
           <div class="popover-header">
@@ -4352,7 +4618,7 @@
               <span class="dot"></span>
               <span>${escHtml(srcText)}</span>
             </span>
-            <button class="popover-refresh-btn${app.modelsRefreshing ? " is-spinning" : ""}" type="button" data-refresh-models="1" ${app.modelsRefreshing ? "disabled" : ""} title="执行 agy models 实时拉取可用模型">
+            <button class="popover-refresh-btn${app.modelsRefreshing ? " is-spinning" : ""}" type="button" data-refresh-models="1" ${app.modelsRefreshing ? "disabled" : ""} title="立即刷新可用模型列表">
               ${REFRESH_SVG}
               <span>${app.modelsRefreshing ? "同步中" : "刷新"}</span>
             </button>
@@ -5334,7 +5600,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.1").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.2").replace(/^v/i, "");
         document.title = `Goldbach Watch Console · v${curVer}`;
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
@@ -5357,7 +5623,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.1").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.2").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -5665,7 +5931,7 @@
         const costText = git.last_cost_seconds != null ? ` · 耗时 ${git.last_cost_seconds}s` : "";
         const hotText = readySlots.length ? ` · 热槽位 #${readySlots.join(",#")}` : "";
         $("gitPrewarmSub").textContent = git.running
-          ? "正在拉取 origin/main 并同步空闲槽位..."
+          ? "正在同步最新代码至空闲槽位..."
           : `同步: ${gitAgeText}${costText}${hotText}`;
         $("gitPrewarmSub").dataset.baseAge = git.age_seconds != null ? String(git.age_seconds) : "";
         $("gitPrewarmSub").dataset.suffix = `${costText}${hotText}`;
@@ -5694,7 +5960,7 @@
           lDot.className = "dot";
         }
         $("leanPrewarmSub").textContent = lean.running
-          ? "正在预热 lean.exe 与 Mathlib .olean..."
+          ? "正在预热 Lean 编译器缓存..."
           : (lean.last_at
               ? `上次 ${lean.last_at.slice(11)} · 耗时 ${lean.last_cost_seconds ?? "--"}s`
               : "等待空闲期自动预热");
@@ -5731,7 +5997,7 @@
         valEl.textContent = String(eff);
         valEl.title = eff > 1
           ? `当前生效 ${eff} 个并行槽位（范围 1~8）`
-          : "当前为单槽位模式（点击 + 可一键开启并行 worktree）";
+          : "当前为单槽位模式（点击 + 一键开启多槽并行）";
         stepper.classList.toggle("is-loading", app.slotStepBusy);
         decBtn.disabled = app.slotStepBusy || eff <= 1;
         incBtn.disabled = app.slotStepBusy || eff >= 8;
@@ -5835,7 +6101,7 @@
         const waitMax = Number(cfg.wait_timeout || 0);
         const readyMap = (s && s.prewarm && s.prewarm.git && s.prewarm.git.ready_slots) || {};
         const activeCount = slots.filter((x) => x.status !== "idle").length;
-        const modeText = cfg.parallel ? "并行 worktree" : "单槽位";
+        const modeText = cfg.parallel ? "多槽并行" : "单槽位";
         renderBgVerifyPill();
         const sp = $("slotsSummaryPill");
         sp.textContent = `活跃 ${activeCount} / ${slots.length || 1} · ${modeText}`;
@@ -5888,7 +6154,7 @@
                   ${pillHtml}
                 </div>
                 <div class="slot-idle-msg">
-                  <span>${hotSha ? "独立 worktree 已同步至最新 origin/main，新题零等待切入" : "空闲待命中，发现通过预筛的新题将立即接管"}</span>
+                  <span>${hotSha ? "工作区已就绪，发现新题后可零等待切入" : "空闲待命中，发现符合条件的新题将立即接管"}</span>
                 </div>
               </div>
             `;
@@ -5903,7 +6169,7 @@
               ? Math.max(0, deadlineTs - nowSec)
               : (slot.wait_remaining_seconds != null && Number.isFinite(Number(slot.wait_remaining_seconds)) ? Number(slot.wait_remaining_seconds) : null);
             const pct = (waitMax > 0 && rem != null) ? Math.max(0, Math.min(100, (rem / waitMax) * 100)) : 100;
-            const sidText = slot.submission_id ? `sid ${String(slot.submission_id).slice(0, 8)}` : "status --wait";
+            const sidText = slot.submission_id ? `提交 ${String(slot.submission_id).slice(0, 8)}` : "远端核验中";
             return `
               <div class="wait-box">
                 <div class="wait-box-top tabular">
@@ -6127,7 +6393,7 @@
           return;
         }
         if (items.length === 0) {
-          listEl.innerHTML = `<div class="resubmit-note tabular">近 1 小时已通过 ${escHtml(String(cnt))}/${escHtml(String(lim))} 题，当前处于 429 限流窗口期；新遇 429 的成品会自动保全并在此零 Token 自动补交。</div>`;
+          listEl.innerHTML = `<div class="resubmit-note tabular">近 1 小时已通过 ${escHtml(String(cnt))}/${escHtml(String(lim))} 题，当前处于平台提交限流期；新完成但被限流的成品会自动保存，待额度恢复后自动免费补交。</div>`;
           return;
         }
 
@@ -6138,7 +6404,7 @@
           const cd = safeNum(it.cooldown_remaining_seconds, 0);
           let stBadge = `<span class="tag tag-indigo">等待配额</span>`;
           if (isSubmitting) {
-            stBadge = `<span class="tag tag-emerald">零Token补交中...</span>`;
+            stBadge = `<span class="tag tag-emerald">自动补交中...</span>`;
           } else if (cd > 0) {
             stBadge = `<span class="tag tag-amber tabular" data-tick-cd="${escHtml(String(cd))}">冷却 ${escHtml(fmtDuration(cd))}</span>`;
           } else if (atLimit && nextIn > 0) {
@@ -6395,13 +6661,18 @@
         const files = res.data.files || [];
         const sel = $("taskLogSelect");
         const prev = preserveSelection ? (app.taskLogFile || sel.value) : "";
-        sel.innerHTML = `<option value="">请选择日志文件（共 ${escHtml(String(files.length))} 份）...</option>` +
-          files.map((f) => {
+        const opts = [
+          { value: "", label: `请选择日志文件（共 ${files.length} 份）...`, mono: false },
+          ...files.map((f) => {
             const upd = String(f.updated_at || "").slice(5) || "--";
-            return `<option value="${escHtml(f.name)}">${escHtml(f.name)}  (${escHtml(fmtBytes(f.size))} · ${escHtml(upd)})</option>`;
-          }).join("");
+            return { value: String(f.name || ""), label: `${f.name}  (${fmtBytes(f.size)} · ${upd})`, mono: true };
+          }),
+        ];
+        setUiSelectOptions("taskLogSelect", opts);
         if (prev && files.some((f) => f.name === prev)) {
-          sel.value = prev;
+          setUiSelectValue("taskLogSelect", prev, { silent: true });
+        } else {
+          setUiSelectValue("taskLogSelect", "", { silent: true });
         }
       }
 
@@ -6530,7 +6801,7 @@
         app.taskLogFile = filename;
         app.taskLogOffset = 0;
         await refreshTaskLogList(true);
-        $("taskLogSelect").value = filename;
+        setUiSelectValue("taskLogSelect", filename, { silent: true });
         await pollTaskLogOnce(true);
         startTaskLogPolling();
         $("bottomPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -6570,18 +6841,18 @@
           const sub = `in ${fmtTokens(u.input)} / out ${fmtTokens(u.output)} / think ${fmtTokens(u.thinking)} / cache ${fmtTokens(u.cache_read)}`;
           return `
             <tr>
-              <td class="tabular mono" style="white-space:nowrap;font-size:11.5px;color:var(--text-muted);">${escHtml((r.finished_at || "").slice(5))}</td>
-              <td><span class="tag">${escHtml(r.problem || "")}</span></td>
-              <td class="mono" style="font-weight:600;max-width:260px;word-break:break-all;">${escHtml(r.task_id || "")}</td>
-              <td class="mono" style="font-size:11.5px;white-space:nowrap;">${escHtml(formatModelLabel(r.agy_model, r.agy_effort))}</td>
-              <td title="${escHtml(r.detail || "")}"><span class="tag ${statusTagClass(r.status)}">${escHtml(r.status || "DONE")}</span></td>
-              <td class="tabular" style="font-weight:700;">${r.points != null ? escHtml(String(r.points)) : "--"}</td>
-              <td class="tabular" style="white-space:nowrap;">${escHtml(fmtDuration(r.elapsed_seconds))}</td>
-              <td class="tabular mono">
+              <td class="col-time tabular mono" style="font-size:11.5px;color:var(--text-muted);">${escHtml((r.finished_at || "").slice(5))}</td>
+              <td class="col-desk"><span class="tag">${escHtml(r.problem || "")}</span></td>
+              <td class="col-task mono" title="${escHtml(r.task_id || "")}"><div class="hist-task-id">${escHtml(r.task_id || "")}</div></td>
+              <td class="col-model mono" style="font-size:11.5px;">${escHtml(formatModelLabel(r.agy_model, r.agy_effort))}</td>
+              <td class="col-status" title="${escHtml(r.detail || "")}"><span class="tag ${statusTagClass(r.status)}">${escHtml(r.status || "DONE")}</span></td>
+              <td class="col-pts tabular" style="font-weight:700;">${r.points != null ? escHtml(String(r.points)) : "--"}</td>
+              <td class="col-dur tabular">${escHtml(fmtDuration(r.elapsed_seconds))}</td>
+              <td class="col-tok tabular mono">
                 <div style="font-weight:700;font-size:12px;">${escHtml(tot)}</div>
                 <div class="tok-breakdown">${escHtml(sub)}</div>
               </td>
-              <td>
+              <td class="col-act">
                 <button class="btn btn-sm" type="button" data-open-log="${escHtml(r.log_file || "")}" ${r.log_file ? "" : "disabled"}>日志</button>
               </td>
             </tr>
@@ -6616,6 +6887,12 @@
         if (field) field.classList.toggle("is-disabled", !enabled);
       }
 
+      function syncNotifyOnlyDependentState() {
+        const notifyOnly = Boolean($("cfgNotifyOnly") && $("cfgNotifyOnly").checked);
+        const row = $("cfgNoPopupRow");
+        if (row) row.style.display = notifyOnly ? "flex" : "none";
+      }
+
       function populateSettingsForm() {
         const cfg = (app.state && app.state.config) || {};
         $("cfgAgyModel").value = String(cfg.agy_model || "neon");
@@ -6624,7 +6901,7 @@
         $("cfgOverflowMaxSize").value = cfg.overflow_max_size ?? 0;
         syncOverflowLimitInputState();
         $("cfgWaitTimeout").value = cfg.wait_timeout ?? 600;
-        $("cfgMode").value = cfg.mode || "catalogue";
+        setUiSelectValue("cfgMode", cfg.mode || "catalogue", { silent: true });
         $("cfgInterval").value = cfg.interval ?? 60;
         $("cfgMaxPoints").value = cfg.max_points ?? 450;
         $("cfgWorkers").value = cfg.workers ?? 6;
@@ -6633,16 +6910,18 @@
         $("cfgLeanWarmupInterval").value = cfg.lean_warmup_interval ?? 300;
         $("cfgSite").value = cfg.site || "https://www.goldbach.tech";
         $("cfgSite").disabled = Boolean(app.isRemote);
-        $("cfgSite").title = app.isRemote ? "远程模式下禁止修改研究台地址（防 SSRF 保护）" : "";
+        $("cfgSite").title = app.isRemote ? "安全保护：远程访问时禁止修改平台站点地址" : "";
         $("cfgAllowZeroExpectedPoints").checked = Boolean(cfg.allow_zero_expected_points);
         $("cfgMinExpectedPoints").value = cfg.min_expected_points ?? 0;
         $("cfgAllowPending").checked = Boolean(cfg.allow_pending);
+        $("cfgAllowLowPointResearch").checked = cfg.allow_low_point_research !== false;
         $("cfgAllowResearch").checked = Boolean(cfg.allow_research);
         $("cfgAllowTarget").checked = Boolean(cfg.allow_target);
         $("cfgIncludeConjectures").checked = Boolean(cfg.include_conjectures);
         $("cfgNoPrefilter").checked = Boolean(cfg.no_prefilter);
         $("cfgNotifyOnly").checked = Boolean(cfg.notify_only);
         $("cfgNoPopup").checked = Boolean(cfg.no_popup);
+        syncNotifyOnlyDependentState();
       }
 
       function openSettings() {
@@ -6685,6 +6964,7 @@
             allow_zero_expected_points: $("cfgAllowZeroExpectedPoints").checked,
             min_expected_points: intOr("cfgMinExpectedPoints", curCfg.min_expected_points ?? 0),
             allow_pending: $("cfgAllowPending").checked,
+            allow_low_point_research: $("cfgAllowLowPointResearch").checked,
             allow_research: $("cfgAllowResearch").checked,
             allow_target: $("cfgAllowTarget").checked,
             include_conjectures: $("cfgIncludeConjectures").checked,
@@ -7170,7 +7450,42 @@
           if (wbMenu && wbMenu.classList.contains("open") && !e.target.closest("#manualWorkbenchSelectWrap")) {
             closeManualWorkbenchMenu();
           }
+          if (
+            UI_SELECT_STATE.activeId
+            && !e.target.closest("#uiSelectFloatingMenu")
+            && !e.target.closest(".ui-select-wrap")
+          ) {
+            closeUiSelectMenu();
+          }
         });
+        for (const [selId, cfg] of Object.entries(UI_SELECT_STATE.configs)) {
+          const trig = $(cfg.btnId);
+          if (trig) {
+            trig.addEventListener("click", (e) => {
+              e.stopPropagation();
+              toggleUiSelectMenu(selId);
+            });
+          }
+        }
+        if ($("uiSelectFloatingMenu")) {
+          $("uiSelectFloatingMenu").addEventListener("click", (e) => {
+            const opt = e.target.closest("[data-ui-select-val]");
+            if (!opt || !UI_SELECT_STATE.activeId) return;
+            const targetId = UI_SELECT_STATE.activeId;
+            const pickedVal = opt.dataset.uiSelectVal ?? "";
+            closeUiSelectMenu();
+            setUiSelectValue(targetId, pickedVal, { silent: false });
+          });
+        }
+        window.addEventListener("resize", () => {
+          if (UI_SELECT_STATE.activeId) closeUiSelectMenu();
+        });
+        const settingsFormEl = $("settingsForm");
+        if (settingsFormEl) {
+          settingsFormEl.addEventListener("scroll", () => {
+            if (UI_SELECT_STATE.activeId === "cfgMode") closeUiSelectMenu();
+          }, { passive: true });
+        }
         if ($("btnManualWorkbench")) {
           $("btnManualWorkbench").addEventListener("click", (e) => {
             e.stopPropagation();
@@ -7241,7 +7556,7 @@
           if (app.isRemote) { toast("远程模式下已禁用宿主机彻底退出", "warn"); return; }
           openConfirm({
             title: "确认彻底退出控制台？",
-            bodyHtml: "将立即停止轮询循环、2 秒看门狗与本地 Web 服务，并<strong>级联终止所有活跃 agy 进程树及残留 <code>status --wait</code> 子进程</strong>。",
+            bodyHtml: "将立即停止轮询与本地后台服务，并<strong>强制结束所有正在运行的 AI 攻关与核验任务</strong>。",
             confirmLabel: "彻底退出",
             danger: true,
             onConfirm: async () => {
@@ -7250,7 +7565,7 @@
               const res = await apiRequest("/api/control/shutdown", { method: "POST" });
               closeSSE();
               setSseStatus("shutdown");
-              showBanner("后台监控引擎与关联进程树已安全停止，本窗口现可直接关闭。", { danger: true, retry: false });
+              showBanner("后台监控引擎与全部任务已安全停止，本窗口现可直接关闭。", { danger: true, retry: false });
               if (app.state) { app.state.status = "stopped"; renderHeader(); }
               toast((res.data && res.data.message) || "服务已安全关闭", "success", 5000);
             },
@@ -7275,7 +7590,7 @@
             } else if (q && q.groups && Object.keys(q.groups).length > 0) {
               toast(`额度刷新失败（${qErr || "请求超时"}），已保留上次有效配额`, "warn", 4200);
             } else {
-              toast(`额度刷新未成功：${qErr || "请检查 agy 登录状态"}`, "warn", 4200);
+              toast(`额度刷新未成功：${qErr || "请检查本机 AI 客户端登录状态"}`, "warn", 4200);
             }
           } finally {
             app.quotaLoading = false;
@@ -7314,7 +7629,7 @@
             const tid = termBtn.dataset.termTid || "";
             openConfirm({
               title: `确认终止并释放槽位 #${slotIdx}？`,
-              bodyHtml: `将强制结束槽位 #${escHtml(String(slotIdx))}（<code class="mono">${escHtml(tid)}</code>）对应的 <code>agy</code> 进程树与残留 <code>status --wait</code> 子进程。`,
+              bodyHtml: `将强制停止槽位 #${escHtml(String(slotIdx))}（<code class="mono">${escHtml(tid)}</code>）当前正在运行的 AI 攻关与核验任务，并释放该槽位。`,
               confirmLabel: "终止槽位",
               danger: true,
               onConfirm: async () => {
@@ -7539,6 +7854,7 @@
         $("drawerBackdrop").addEventListener("click", closeSettings);
         $("settingsForm").addEventListener("submit", saveSettings);
         $("cfgOverflowEnabled").addEventListener("change", syncOverflowLimitInputState);
+        $("cfgNotifyOnly").addEventListener("change", syncNotifyOnlyDependentState);
 
         // Modal controls
         $("modalCancel").addEventListener("click", closeConfirm);
@@ -7720,8 +8036,16 @@
           healConnectionOnResume("pageshow");
         });
 
-        // Escape key closes topmost modal first, otherwise popovers/update/github modal/drawer
+        // Global keyboard shortcuts: F5 / Ctrl+R / Cmd+R reloads UI cleanly; Escape closes topmost modal/popover
         document.addEventListener("keydown", (e) => {
+          const isF5 = e.key === "F5";
+          const isReloadKey = (e.ctrlKey || e.metaKey) && !e.altKey && String(e.key || "").toLowerCase() === "r";
+          if (isF5 || isReloadKey) {
+            e.preventDefault();
+            closeSSE();
+            window.location.reload();
+            return;
+          }
           if (e.key === "Escape") {
             if ($("modalBackdrop").classList.contains("open")) {
               closeConfirm();

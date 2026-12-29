@@ -68,7 +68,7 @@ LOG_DIR = SCRIPT_DIR / "watch_tasks_logs"
 RESUBMIT_WORKTREE_DIR = WORKTREES_DIR / "resubmit-runner"
 UPDATE_BACKUP_DIR = SCRIPT_DIR / ".update_backup"
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 DEFAULT_GITHUB_REPO = "SeraphinaXaihi/goldbach-watch-console"
 GITHUB_REPO = (os.environ.get("GOLDBACH_WATCH_GITHUB_REPO") or DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
 UPDATE_WHITELIST_FILES: tuple[str, ...] = (
@@ -221,14 +221,57 @@ DEFAULT_PROBLEMS = (
 )
 EXCLUDED_ID_SUBSTRINGS = ("-cut-", "conjecture", "-open", "frontier", "-research-")
 
-# 预筛研究级/前沿拦截规则表：(仅无前置依赖时生效, 关键词集合, 跳过原因)
+# 方案 A（0-token 研究级判定）与轻量观察池常量
+DEFAULT_RESEARCH_MAX_DIM_L = 22
+RESEARCH_DIFFICULTY_TAG_LABEL = "难度：研究级"
+_ZH_RESEARCH_DIFFICULTY_RE = re.compile(
+    r"(?:难度\s*[：:]\s*研究级|【\s*难度\s*[：:]\s*研究(?:级)?\s*】|难度为研究级|difficulty\s*:\s*research(?:-level)?)",
+    re.IGNORECASE,
+)
+_UNSOLVABLE_RESEARCH_PHRASES: tuple[str, ...] = (
+    "核心缺口",
+    "方法征集",
+    "研究猜想",
+    "新猜想",
+    "开放猜想",
+    "奇异级数",
+    "l-函数零点",
+    "l函数零点",
+    "零点二阶矩",
+    "单侧攻关",
+    "无条件证明",
+)
+_LARGE_EVEN_ASYMPTOTIC_MARKERS: tuple[str, ...] = (
+    "充分大偶数",
+    "充分大整数",
+    "sufficiently large even",
+    "sufficiently large integer",
+)
+_PRIME_ANALYTIC_MARKERS: tuple[str, ...] = (
+    "素数",
+    "prime",
+    "哥德巴赫",
+    "goldbach",
+    "vonmangoldt",
+    "奇异级数",
+    "狄利克雷",
+    "dirichlet",
+    "圆法",
+    "筛法",
+    "次弧",
+    "minor arc",
+    "major arc",
+)
+
+# 轻量有界解锁/回流观察池常量（严禁破坏 0.3s 扫台与 10 req/min 限流）
+WATCH_POOL_MAX_ENTRIES = 128
+WATCH_POOL_ENTRY_TTL_SECONDS = 6 * 3600.0
+WATCH_POOL_AWAITING_FALLBACK_INTERVAL = 300.0
+WATCH_POOL_MAX_RECHECKS_PER_ROUND = 2
+
+# 预筛前沿/不可行拦截规则表：(仅无前置依赖时生效, 关键词集合, 跳过原因)
+# 注：“【难度：研究级】”已由下方方案 A 精细规则接管，不再无差别一刀切拦截
 _RESEARCH_KEYWORD_RULES: tuple[tuple[bool, tuple[str, ...], str], ...] = (
-    (
-        False,
-        ("【难度：研究级】", "【难度：研究】", "难度为研究级", "difficulty: research-level",
-         "difficulty: research]", "research-level", "研究级"),
-        "标注为研究级前沿难题",
-    ),
     (
         False,
         ("hecke ratios", "zeta ratios", "ratios conjecture", "bombieri–lang", "bombieri-lang", "vojta"),
@@ -3318,6 +3361,7 @@ def fetch_public_task_live_status(
     claims_closed = bool(data.get("claims_closed"))
     status_str = "proved" if proved else ("closed" if claims_closed else "open")
     pv = _extract_pending_verifications(data)
+    br_raw = data.get("battle_rating") if isinstance(data.get("battle_rating"), dict) else None
     parsed: dict[str, Any] = {
         "id": tid,
         "problem": prob,
@@ -3334,6 +3378,7 @@ def fetch_public_task_live_status(
         "has_hard_flag": _has_hard_flag(data),
         "readiness": str(data.get("readiness") or "").strip().lower(),
         "blocking_count": _safe_int_val(data.get("blocking_count")),
+        "battle_rating": br_raw,
     }
     with _PUBLIC_TASK_STATUS_LOCK:
         _PUBLIC_TASK_STATUS_CACHE[cache_key] = (time.monotonic(), dict(parsed))
@@ -4006,6 +4051,9 @@ def parse_v3_task_preview(raw_data: Any) -> dict[str, Any] | None:
                 break
 
     raw_hard_flag = obj.get("hard_flag") if "hard_flag" in obj else raw_data.get("hard_flag")
+    raw_battle_rating = obj.get("battle_rating") if isinstance(obj.get("battle_rating"), dict) else (
+        raw_data.get("battle_rating") if isinstance(raw_data.get("battle_rating"), dict) else None
+    )
     out = {
         "id": str(obj.get("id") or "").strip(),
         "desk": str(obj.get("desk") or obj.get("problem") or "").strip(),
@@ -4015,6 +4063,7 @@ def parse_v3_task_preview(raw_data: Any) -> dict[str, Any] | None:
         "hard_flag": raw_hard_flag,
         "has_hard_flag": _has_hard_flag(obj, raw_data),
         "challenge_only": bool(obj.get("challenge_only") or raw_data.get("challenge_only")),
+        "battle_rating": raw_battle_rating,
         "points": points,
         "points_base": points_base,
         "raw_points": raw_points,
@@ -4416,6 +4465,52 @@ def match_exact_zh_difficulty_tag(gap: dict[str, Any]) -> str | None:
     return f"难度：{m.group(1)}" if m else None
 
 
+def match_research_difficulty_tag(gap: dict[str, Any]) -> bool:
+    """判断题目中文/双语题面是否标注为“难度：研究级”。"""
+    if not isinstance(gap, dict):
+        return False
+    zh, en = _extract_bilingual(gap.get("plain_statement"))
+    if not zh and isinstance(gap.get("plain_zh"), str):
+        zh = str(gap.get("plain_zh") or "")
+    brief_zh, brief_en = _extract_bilingual(gap.get("brief"))
+    combined = f"{zh}\n{en}\n{brief_zh}\n{brief_en}"
+    return bool(_ZH_RESEARCH_DIFFICULTY_RE.search(combined))
+
+
+def _extract_battle_dim_l(*objs: dict[str, Any] | None) -> int | None:
+    """从 battle_rating.dims.L 安全提取形式化复杂度 L 值，缺失返回 None。"""
+    for obj in objs:
+        if not isinstance(obj, dict):
+            continue
+        br = obj.get("battle_rating")
+        if isinstance(br, dict):
+            dims = br.get("dims")
+            if isinstance(dims, dict):
+                val = _safe_int_val(dims.get("L"))
+                if val is not None:
+                    return val
+    return None
+
+
+def _classify_watch_pool_skip_reason(reason: str) -> str | None:
+    """将预筛跳过原因分类为可观察的临时态：'awaiting_premises' 或 'pending'；永久性过滤返回 None。"""
+    txt = str(reason or "").strip()
+    if not txt:
+        return None
+    low = txt.lower()
+    # 明确排除永久红线（即使描述里偶然出现其他字样也绝不入池）
+    if any(k in low for k in (
+        "hard_flag", "超难题", "challenge_only", "研究级", "猜想", "无解", "已关闭", "task_closed",
+        "409", "proved", "预期实得", "高分研究", "终极总目标", "超大算力", "mathlib", "chowla",
+    )):
+        return None
+    if any(k in low for k in ("前置依赖", "依赖未证完", "deps_incomplete", "awaiting_premises")):
+        return "awaiting_premises"
+    if any(k in low for k in ("pending_verifications", "待核验")):
+        return "pending"
+    return None
+
+
 def _extract_pending_verifications(gap: dict[str, Any] | None, live_meta: dict[str, Any] | None = None) -> int | None:
     """安全提取 pending_verifications 数值（优先取实时元数据，其次取 gap 字段）。"""
     for src in (live_meta, gap):
@@ -4532,6 +4627,8 @@ def evaluate_gap_prefilter(
     *,
     proved_ids: set[str] | None = None,
     allow_research: bool = False,
+    allow_low_point_research: bool = True,
+    research_max_dim_l: int = DEFAULT_RESEARCH_MAX_DIM_L,
     allow_target: bool = False,
     allow_pending: bool = False,
     max_points: int | None = None,
@@ -4625,6 +4722,13 @@ def evaluate_gap_prefilter(
         combined_low = f"{plain_low}\n{brief_low}"
         is_conditional_reduction = any(k in combined_low for k in ("条件归约", "conditional reduction"))
         if not is_conditional_reduction:
+            # 方案 A：高频无解研究级硬红线（核心缺口/方法征集/研究猜想/奇异级数/L-函数零点/单侧攻关等）
+            for phrase in _UNSOLVABLE_RESEARCH_PHRASES:
+                if phrase in combined_low:
+                    return False, f"命中无解研究级红线({phrase})"
+            if has_no_deps and any(m in combined_low for m in _LARGE_EVEN_ASYMPTOTIC_MARKERS):
+                if any(pm in combined_low or pm in stmt_low for pm in _PRIME_ANALYTIC_MARKERS):
+                    return False, "命中无解研究级红线(无前置拆解的充分大偶数素数渐近问题)"
             if (
                 ("openai/math" in source_low and "preprints/" in source_low and pts_num >= 45)
                 or ("未形式化的引理都需要在" in brief_low and pts_num >= 45)
@@ -4640,6 +4744,19 @@ def evaluate_gap_prefilter(
             if "chowla" in tid_low or ("polynomial (zmod 3)" in stmt_low and "normalizedfactors" in stmt_low and "ψ" in stmt):
                 return False, "无条件Chowla/特征和指数消去前沿定理"
 
+        # 方案 A：低分可做【难度：研究级】精细判定（无 hard_flag + 无无解话术 + 分数 < max_points + dims.L <= 阈值）
+        if match_research_difficulty_tag(gap):
+            if not allow_low_point_research:
+                return False, "标注为研究级前沿难题(已关闭低分研究级放行)"
+            if isinstance(max_points, int) and max_points > 0 and isinstance(effective_pts, int) and effective_pts >= max_points:
+                return False, f"研究级高分题(points={effective_pts} >= 上限 {max_points})"
+            dim_l = _extract_battle_dim_l(gap, lm, vp)
+            if isinstance(research_max_dim_l, int) and research_max_dim_l > 0 and dim_l is not None and dim_l > research_max_dim_l:
+                return False, f"研究级形式化复杂度过高(battle_rating.dims.L={dim_l} > {research_max_dim_l})"
+            l_desc = f"L={dim_l}" if dim_l is not None else "L=N/A"
+            pts_desc = f"pts={effective_pts}" if isinstance(effective_pts, int) else "pts=?"
+            return True, f"低分可做研究级放行({pts_desc}, {l_desc})"
+
     return True, "通过预筛"
 
 
@@ -4650,6 +4767,8 @@ def prefilter_candidate(
     *,
     proved_ids: set[str] | None = None,
     allow_research: bool = False,
+    allow_low_point_research: bool = True,
+    research_max_dim_l: int = DEFAULT_RESEARCH_MAX_DIM_L,
     allow_target: bool = False,
     allow_pending: bool = False,
     max_points: int | None = None,
@@ -4694,6 +4813,8 @@ def prefilter_candidate(
             gap_enriched["pending_verifications"] = pub_early.get("pending_verifications")
         if _has_hard_flag(pub_early) and not _has_hard_flag(gap_enriched):
             gap_enriched["hard_flag"] = pub_early.get("hard_flag") or True
+        if isinstance(pub_early.get("battle_rating"), dict) and not isinstance(gap_enriched.get("battle_rating"), dict):
+            gap_enriched["battle_rating"] = pub_early.get("battle_rating")
 
     # 只读 v3 show 获取 scoring_preview（预期实得分/折算系数/个人档位）与待核验份数，命中 18s 缓存零开销
     eff_preview = v3_preview if isinstance(v3_preview, dict) else fetch_v3_task_preview(task_id, site)
@@ -4727,6 +4848,8 @@ def prefilter_candidate(
         gap_enriched,
         proved_ids=eff_proved_ids,
         allow_research=allow_research,
+        allow_low_point_research=allow_low_point_research,
+        research_max_dim_l=research_max_dim_l,
         allow_target=allow_target,
         allow_pending=allow_pending,
         max_points=max_points,
@@ -4799,6 +4922,8 @@ def prefilter_candidates_batch(
         to_check.append(merged)
 
     allow_pending = bool(getattr(args, "allow_pending", False))
+    allow_low_pt_res = bool(getattr(args, "allow_low_point_research", True))
+    res_max_l = int(getattr(args, "research_max_dim_l", DEFAULT_RESEARCH_MAX_DIM_L))
     allow_zero_exp = bool(getattr(args, "allow_zero_expected_points", False))
     min_exp_pts = int(getattr(args, "min_expected_points", 0) or 0)
     passed_map: dict[str, dict[str, Any]] = {}
@@ -4812,6 +4937,8 @@ def prefilter_candidates_batch(
                 args.site,
                 proved_ids=proved_ids,
                 allow_research=args.allow_research,
+                allow_low_point_research=allow_low_pt_res,
+                research_max_dim_l=res_max_l,
                 allow_target=args.allow_target,
                 allow_pending=allow_pending,
                 max_points=args.max_points,
@@ -4867,8 +4994,9 @@ def is_candidate_id(task_id: str, include_conjectures: bool = False) -> bool:
     return include_conjectures or not any(kw in low for kw in EXCLUDED_ID_SUBSTRINGS)
 
 
-CATALOGUE_SAFE_BATCH_LIMIT = 9  # 实测平台 /api/catalogue-status 限流为 20 req/min（3s/req）、突发桶 10；留 10% 余量按 18 req/min & 桶 9 控制
-CATALOGUE_RATE_PER_SECOND = 18.0 / 60.0  # 0.30 req/s（严格低于平台 20 req/min 稳态红线，24h 挂机零 429）
+CATALOGUE_SAFE_BATCH_LIMIT = 2  # 实测平台 /api/catalogue-status 限流已收紧为 10 req/min（6s/req）、无延迟突发 2；第 3 个起触发 Nginx 5~6s 排队
+CATALOGUE_RATE_PER_SECOND = 9.0 / 60.0  # 0.15 req/s（较平台 10 req/min 留 10% 余量，24h 挂机零排队延迟、零 429）
+CATALOGUE_SLOW_TTFB_SECONDS = 3.5  # 单次 200 响应 TTFB 超过此阈值说明踩中服务端限速队列，自动排空本地令牌避让
 _HOT_CATALOGUE_DESKS: tuple[str, ...] = (
     "goldbach",
     "erdos",
@@ -4881,16 +5009,16 @@ _HOT_CATALOGUE_DESKS: tuple[str, ...] = (
 
 
 class _CatalogueFastClient:
-    """进程内单连接 HTTPS Keep-Alive + 内存 manifest 缓存 + 18 req/min 令牌桶客户端（与官方 CLI manifests-v1 缓存互通）。
+    """进程内单连接 HTTPS Keep-Alive（支持 HTTP CONNECT 代理隧道）+ 内存 manifest 缓存 + 9 req/min 令牌桶客户端。
 
-    相比每轮启 11 个 python.exe 子进程 + 11 次 TLS 握手 + 反复读 1.5MB 磁盘算 SHA-256，
-    单台耗时从 ~0.71s 降至 ~0.05s，并通过客户端令牌桶自动适配任意轮询间隔（10s/15s/20s/60s）永不撞 429。
+    相比每轮启子进程 + 重复 TLS 握手 + 反复读 1.5MB 磁盘算 SHA-256，
+    单台耗时降至 ~0.05s，并精准匹配平台 10 req/min（无延迟突发 3）限流红线，彻底消除 Nginx 6s 排队与 429。
     """
 
     def __init__(self) -> None:
         self._rate_lock = threading.Lock()
         self._io_lock = threading.Lock()
-        self._conn_key: tuple[str, str, int] | None = None
+        self._conn_key: tuple[Any, ...] | None = None
         self._conn: http.client.HTTPConnection | None = None
         self._manifest_cache: OrderedDict[str, tuple[list[Any], str]] = OrderedDict()
         self._ssl_ctx = ssl.create_default_context()
@@ -4945,6 +5073,16 @@ class _CatalogueFastClient:
             self._cooldown_until_mono = max(self._cooldown_until_mono, now + delay)
         return delay
 
+    def _record_slow_tarpit(self, ttfb_s: float) -> None:
+        """服务端返回 200 但 TTFB 过长（命中 Nginx limit_req 延迟队列）时，排空本地余量令牌防止下一轮继续撞排队。"""
+        with self._rate_lock:
+            now = time.monotonic()
+            self._tokens = 0.0
+            self._last_refill_mono = now
+            # 仅在严重排队时补充短暂避让冷却，让服务端漏桶有足够时间回补
+            if ttfb_s >= 5.0:
+                self._cooldown_until_mono = max(self._cooldown_until_mono, now + 6.0)
+
     @staticmethod
     def _cache_dir() -> Path:
         return Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "goldbach" / "manifests-v1"
@@ -4954,17 +5092,53 @@ class _CatalogueFastClient:
         return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _has_env_proxy() -> bool:
-        for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-            if os.environ.get(k, "").strip():
+    def _is_host_in_no_proxy(host: str) -> bool:
+        raw = os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or ""
+        if not raw.strip():
+            return False
+        hl = host.lower().strip(".")
+        for item in raw.split(","):
+            entry = item.strip().lower()
+            if not entry:
+                continue
+            if entry == "*":
+                return True
+            entry_host = entry.split(":", 1)[0].lstrip(".")
+            if entry_host and (hl == entry_host or hl.endswith("." + entry_host)):
                 return True
         return False
 
+    @classmethod
+    def _resolve_proxy(cls, scheme: str, host: str) -> tuple[str, tuple[str, int] | None]:
+        """解析环境代理：返回 ('direct', None)、('http', (phost, pport)) 或 ('unsupported', None)。"""
+        if cls._is_host_in_no_proxy(host):
+            return "direct", None
+        keys = (
+            ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
+            if scheme == "https"
+            else ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")
+        )
+        raw = ""
+        for k in keys:
+            v = os.environ.get(k, "").strip()
+            if v:
+                raw = v
+                break
+        if not raw:
+            return "direct", None
+        if "://" not in raw:
+            raw = "http://" + raw
+        p = urlparse(raw)
+        if p.scheme.lower() != "http" or not p.hostname or p.username or p.password:
+            return "unsupported", None
+        return "http", (p.hostname, p.port or 80)
+
     def can_use_direct(self, site: str) -> bool:
-        if self._has_env_proxy():
-            return False
         parsed = urlparse(site.strip())
-        return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        mode, _ = self._resolve_proxy(parsed.scheme, parsed.hostname)
+        return mode in ("direct", "http")
 
     def _close_conn_locked(self) -> None:
         if self._conn is not None:
@@ -4975,8 +5149,15 @@ class _CatalogueFastClient:
             self._conn = None
             self._conn_key = None
 
-    def _get_conn_locked(self, scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
-        key = (scheme, host, port)
+    def _get_conn_locked(
+        self,
+        scheme: str,
+        host: str,
+        port: int,
+        timeout: float,
+        proxy_addr: tuple[str, int] | None = None,
+    ) -> http.client.HTTPConnection:
+        key = (scheme, host, port, proxy_addr)
         if self._conn is not None and self._conn_key == key:
             if getattr(self._conn, "sock", None) is not None:
                 try:
@@ -4985,7 +5166,15 @@ class _CatalogueFastClient:
                     pass
             return self._conn
         self._close_conn_locked()
-        if scheme == "https":
+        if proxy_addr is not None:
+            phost, pport = proxy_addr
+            if scheme == "https":
+                conn = http.client.HTTPSConnection(phost, pport, timeout=timeout, context=self._ssl_ctx)
+                conn.set_tunnel(host, port)
+                self._conn = conn
+            else:
+                self._conn = http.client.HTTPConnection(phost, pport, timeout=timeout)
+        elif scheme == "https":
             self._conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
         else:
             self._conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -5059,12 +5248,23 @@ class _CatalogueFastClient:
             status = 0
             retry_after: str | None = None
             content_enc = ""
+            ttfb_s = 0.0
+            proxy_mode, proxy_addr = self._resolve_proxy(scheme, host)
+            if proxy_mode == "unsupported":
+                raise RuntimeError("Unsupported proxy scheme for fast client")
+            effective_req_path = (
+                f"{scheme}://{host}:{port}{req_path}"
+                if (proxy_addr is not None and scheme == "http")
+                else req_path
+            )
             # 连接被服务端空闲关闭时最多静默重连 1 次
             for attempt in range(2):
                 try:
-                    conn = self._get_conn_locked(scheme, host, port, timeout)
-                    conn.request("GET", req_path, headers=headers)
+                    conn = self._get_conn_locked(scheme, host, port, timeout, proxy_addr=proxy_addr)
+                    t_req_start = time.monotonic()
+                    conn.request("GET", effective_req_path, headers=headers)
                     resp = conn.getresponse()
+                    ttfb_s = time.monotonic() - t_req_start
                     status = int(resp.status)
                     retry_after = resp.getheader("Retry-After")
                     content_enc = str(resp.getheader("Content-Encoding") or "").strip().lower()
@@ -5082,6 +5282,8 @@ class _CatalogueFastClient:
                 raise RuntimeError(f"HTTP 429 Too Many Requests (Retry-After={int(round(cd_s))}s)")
             if status != 200 or raw_body is None:
                 raise RuntimeError(f"HTTP {status} from catalogue-status")
+            if ttfb_s >= CATALOGUE_SLOW_TTFB_SECONDS:
+                self._record_slow_tarpit(ttfb_s)
 
             if raw_body and content_enc == "gzip":
                 try:
@@ -6927,6 +7129,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--include-conjectures", action="store_true", help="不过滤 ID 中含 conjecture/open/frontier 的题目")
     parser.add_argument("--no-prefilter", action="store_true", help="禁用新增题的 prepare 自动预筛（恢复全量通知）")
     parser.add_argument("--allow-research", action="store_true", help="预筛时放行标注为研究级/前沿难题的题目")
+    parser.add_argument("--no-low-point-research", dest="allow_low_point_research", action="store_false", default=True, help="禁止放行低分可做研究级题目（默认按方案 A 开启放行）")
+    parser.add_argument("--research-max-dim-l", type=int, default=DEFAULT_RESEARCH_MAX_DIM_L, help=f"低分可做研究级题的 battle_rating.dims.L 上限（默认 {DEFAULT_RESEARCH_MAX_DIM_L}，0 表示不限）")
     parser.add_argument("--allow-target", action="store_true", help="预筛时放行 role=target 的终极总目标")
     parser.add_argument("--allow-pending", action="store_true", help="允许攻关已有 pending_verifications > 0 的题目（默认严格跳过并熔断）")
     parser.add_argument("--allow-zero-expected-points", action="store_true", help="允许放行折算后预期实得 0 分的题目（默认 0-token 跳过）")
@@ -7011,6 +7215,8 @@ def default_engine_config() -> dict[str, Any]:
         "include_conjectures": False,
         "no_prefilter": False,
         "allow_research": False,
+        "allow_low_point_research": True,
+        "research_max_dim_l": DEFAULT_RESEARCH_MAX_DIM_L,
         "allow_target": False,
         "allow_pending": False,
         "allow_zero_expected_points": False,
@@ -7043,6 +7249,8 @@ def config_from_cli_args(args: argparse.Namespace) -> dict[str, Any]:
         "include_conjectures": bool(args.include_conjectures),
         "no_prefilter": bool(args.no_prefilter),
         "allow_research": bool(args.allow_research),
+        "allow_low_point_research": bool(getattr(args, "allow_low_point_research", True)),
+        "research_max_dim_l": max(0, min(100, int(getattr(args, "research_max_dim_l", DEFAULT_RESEARCH_MAX_DIM_L)))),
         "allow_target": bool(args.allow_target),
         "allow_pending": bool(args.allow_pending),
         "allow_zero_expected_points": bool(getattr(args, "allow_zero_expected_points", False)),
@@ -7123,6 +7331,8 @@ def validate_config_patch(
             merged[k] = _parse_int_range(k, v, 0, 100000)
         elif k == "min_expected_points":
             merged[k] = _parse_int_range(k, v, 0, 100000)
+        elif k == "research_max_dim_l":
+            merged[k] = _parse_int_range(k, v, 0, 100)
         elif k == "workers":
             merged[k] = _parse_int_range(k, v, 1, 16)
         elif k == "max_parallel":
@@ -7416,6 +7626,9 @@ class MonitorEngine:
 
         self._seen_lock = threading.Lock()
         self._seen_by_problem: dict[str, set[str]] = load_seen_state(self._state_path)
+        self._watch_pool_lock = threading.Lock()
+        self._watch_pool: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+        self._known_proved_count_by_problem: dict[str, int] = {}
         self._desk_status: dict[str, dict[str, Any]] = {}
         self._last_scan: dict[str, Any] = {
             "scan_count": 0,
@@ -7629,6 +7842,12 @@ class MonitorEngine:
             fts = record.get("finished_ts")
             self._record_accept_timestamp(float(fts) if isinstance(fts, (int, float)) else time.time())
             self.refresh_user_tier_profile_async(force=True)
+        elif tag in ("SKIPPED", "PREEMPTED"):
+            rec_prob = str(record.get("problem") or "").strip()
+            rec_tid = str(record.get("task_id") or "").strip()
+            rec_detail = str(record.get("detail") or "")
+            if rec_prob and rec_tid and _classify_watch_pool_skip_reason(rec_detail) == "pending":
+                self._maybe_add_to_watch_pool(rec_prob, rec_tid, rec_detail)
         self.events.publish("history", {"record": record, "stats": stats_copy})
 
     def _persist_rate_state_locked(self) -> None:
@@ -9246,6 +9465,8 @@ class MonitorEngine:
                 tid,
                 cfg["site"],
                 allow_research=bool(cfg["allow_research"]),
+                allow_low_point_research=bool(cfg.get("allow_low_point_research", True)),
+                research_max_dim_l=int(cfg.get("research_max_dim_l", DEFAULT_RESEARCH_MAX_DIM_L)),
                 allow_target=bool(cfg["allow_target"]),
                 allow_pending=bool(cfg["allow_pending"]),
                 max_points=int(cfg["max_points"]),
@@ -9555,11 +9776,11 @@ class MonitorEngine:
         mode: str,
         interval_seconds: int = 60,
     ) -> tuple[list[str], bool, float]:
-        """按平台稳态限流（20 req/min、突发桶 10，客户端按 18 req/min & 桶 9 留余量）自适应计算本轮扫描研究台。
+        """按平台稳态限流（10 req/min、无延迟突发 2，客户端按 9 req/min & 桶 2 留余量）自适应计算本轮扫描研究台。
 
-        返回 (本轮扫描研究台列表, 是否启用轮转分片, 若处于429冷却时的剩余冷却秒数)。
-        - interval=10s -> 3台/轮；interval=15s -> 4台/轮；interval=20s -> 6台/轮；interval>=30s -> 最多9台/轮。
-        - 高频核心台与当前活跃/排队台每轮必扫，冷门台按游标平滑轮转全覆盖，保证长期挂机零 429。
+        返回 (本轮扫描研究台列表, 是否启用轮转分片, 若处于429/慢队列冷却时的剩余冷却秒数)。
+        - interval=10s -> 1台/轮；interval>=15s -> 2台/轮（单轮 ~0.2~0.4s，彻底避免 Nginx 5~6s 排队）。
+        - 高频核心台与当前活跃/排队台优先覆盖，冷门台按游标平滑轮转全覆盖，保证长期挂机零 429 与零慢排队。
         """
         if mode != "catalogue":
             return list(problems), False, 0.0
@@ -9603,7 +9824,22 @@ class MonitorEngine:
                 if item.get("problem"):
                     busy_desks.add(str(item["problem"]))
 
-        # 保证每轮至少留出 1~2 个名额给冷门台轮转，避免冷门台饿死
+        # 保证冷门台不会饿死：limit=1 时采用 2:1 核心/冷门交替，limit>=2 时每轮至少留 1 个名额给冷门台
+        if limit == 1:
+            self._desk_rotate_cursor += 1
+            if self._desk_rotate_cursor % 3 == 0:
+                hot_first = [p for p in problems if p in busy_desks or p in _HOT_CATALOGUE_DESKS[:2]]
+                non_hot = [p for p in problems if p not in hot_first] or list(problems)
+                pick = non_hot[(self._desk_rotate_cursor // 3 - 1) % len(non_hot)]
+                return [pick], True, 0.0
+            for p in problems:
+                if p in busy_desks:
+                    return [p], True, 0.0
+            for hot in _HOT_CATALOGUE_DESKS:
+                if hot in problems:
+                    return [hot], True, 0.0
+            return [problems[0]], True, 0.0
+
         reserve_cold = 2 if limit >= 5 else (1 if limit >= 2 else 0)
         core_cap = max(1, limit - reserve_cold)
         core: list[str] = []
@@ -9628,6 +9864,232 @@ class MonitorEngine:
 
         picked_set = set(core) | set(rotated)
         return [p for p in problems if p in picked_set], True, 0.0
+
+    def _maybe_add_to_watch_pool(self, problem: str, task_id: str, reason: str) -> str | None:
+        """仅将临时跳过项（前置依赖未证完 / 他人待核验）写入有界观察池；永久红线或失败项绝不入池。"""
+        kind = _classify_watch_pool_skip_reason(reason)
+        if kind is None:
+            return None
+        prob = str(problem or "").strip()
+        tid = str(task_id or "").strip()
+        if not prob or not tid:
+            return None
+        now_mono = time.monotonic()
+        if kind == "pending":
+            rem, _pv, _src = get_pending_cooldown_remaining(prob, tid)
+            next_check = now_mono + max(rem, PENDING_COOLDOWN_SECONDS)
+        else:
+            next_check = now_mono + WATCH_POOL_AWAITING_FALLBACK_INTERVAL
+        key = (prob, tid)
+        with self._watch_pool_lock:
+            # 顺便清理已过期项
+            expired = [k for k, v in self._watch_pool.items() if float(v.get("expires_mono") or 0.0) <= now_mono]
+            for k in expired:
+                self._watch_pool.pop(k, None)
+            prev = self._watch_pool.get(key)
+            if prev is not None:
+                prev["kind"] = kind
+                prev["last_reason"] = str(reason or "")[:160]
+                prev["next_check_mono"] = next_check
+                prev["expires_mono"] = now_mono + WATCH_POOL_ENTRY_TTL_SECONDS
+                self._watch_pool.move_to_end(key)
+            else:
+                self._watch_pool[key] = {
+                    "problem": prob,
+                    "task_id": tid,
+                    "kind": kind,
+                    "added_mono": now_mono,
+                    "expires_mono": now_mono + WATCH_POOL_ENTRY_TTL_SECONDS,
+                    "next_check_mono": next_check,
+                    "last_reason": str(reason or "")[:160],
+                    "checks": 0,
+                }
+                while len(self._watch_pool) > WATCH_POOL_MAX_ENTRIES:
+                    self._watch_pool.popitem(last=False)
+        return kind
+
+    def _mark_desk_proved_progress(self, problem: str, proved_ids: set[str] | None) -> bool:
+        """检测研究台是否有新引理变为 proved；若有，立即唤醒该台观察池中的 awaiting_premises 项。"""
+        if proved_ids is None:
+            return False
+        prob = str(problem or "").strip()
+        if not prob:
+            return False
+        cur_cnt = len(proved_ids)
+        now_mono = time.monotonic()
+        had_new_proved = False
+        with self._watch_pool_lock:
+            prev_cnt = self._known_proved_count_by_problem.get(prob)
+            self._known_proved_count_by_problem[prob] = cur_cnt
+            if prev_cnt is not None and cur_cnt > prev_cnt:
+                had_new_proved = True
+                for entry in self._watch_pool.values():
+                    if entry.get("problem") == prob and entry.get("kind") == "awaiting_premises":
+                        entry["next_check_mono"] = min(float(entry.get("next_check_mono") or now_mono), now_mono)
+        return had_new_proved
+
+    def recheck_watch_pool(
+        self,
+        *,
+        scan_results: dict[str, tuple[set[str], list[dict[str, Any]], set[str] | None]] | None = None,
+    ) -> list[tuple[str, str, str]]:
+        """低开销按需复查观察池（仅空闲槽位 + 非限流冷却态执行，单轮串行最多 2 题，不消耗 catalogue-status 限流配额）。"""
+        if self._stop_event.is_set() or self.status != "running":
+            return []
+        if self.guard.free_slots <= 0:
+            return []
+        # 若 catalogue 客户端或官网公开接口正处于限流冷却期，本轮跳过复查
+        _toks, cat_cd = _CATALOGUE_FAST_CLIENT.available_tokens()
+        if cat_cd > 0.0:
+            return []
+        cfg = self.get_config()
+        site = str(cfg.get("site") or DEFAULT_SITE).strip().rstrip("/")
+        with _PUBLIC_TASK_STATUS_LOCK:
+            if _PUBLIC_TASK_API_COOLDOWN_UNTIL.get(site, 0.0) > time.monotonic():
+                return []
+
+        allow_pending = bool(cfg.get("allow_pending"))
+        in_flight = self._all_in_flight_task_keys(include_overflow=True)
+        now_mono = time.monotonic()
+        due_entries: list[dict[str, Any]] = []
+
+        with self._watch_pool_lock:
+            drop_keys: list[tuple[str, str]] = []
+            for key, entry in list(self._watch_pool.items()):
+                prob, tid = key
+                if float(entry.get("expires_mono") or 0.0) <= now_mono or key in in_flight:
+                    drop_keys.append(key)
+                    continue
+                # 若本轮扫描快照已知该题已 proved 或消失，直接移除
+                if scan_results and prob in scan_results:
+                    all_ids, _cands, proved_ids = scan_results[prob]
+                    if (proved_ids and tid in proved_ids) or (all_ids and tid not in all_ids):
+                        drop_keys.append(key)
+                        continue
+                if float(entry.get("next_check_mono") or 0.0) > now_mono:
+                    continue
+                if entry.get("kind") == "pending" and not allow_pending:
+                    rem_cd, _pv, _src = get_pending_cooldown_remaining(prob, tid)
+                    if rem_cd > 0.0:
+                        entry["next_check_mono"] = now_mono + rem_cd
+                        continue
+                due_entries.append(dict(entry))
+                if len(due_entries) >= WATCH_POOL_MAX_RECHECKS_PER_ROUND:
+                    break
+            for k in drop_keys:
+                self._watch_pool.pop(k, None)
+
+        if not due_entries:
+            return []
+
+        re_dispatched: list[tuple[str, str, str]] = []
+        for entry in due_entries:
+            if self._stop_event.is_set() or self.status != "running" or self.guard.free_slots <= 0:
+                break
+            prob = str(entry["problem"])
+            tid = str(entry["task_id"])
+            kind = str(entry["kind"])
+            key = (prob, tid)
+
+            pub = fetch_public_task_live_status(prob, tid, site, force=True)
+            if not isinstance(pub, dict):
+                # 网络波动或 429：温和顺延 60s，不丢失也不刷请求
+                with self._watch_pool_lock:
+                    cur = self._watch_pool.get(key)
+                    if cur is not None:
+                        cur["next_check_mono"] = time.monotonic() + 60.0
+                        cur["checks"] = int(cur.get("checks") or 0) + 1
+                continue
+
+            st_pub = str(pub.get("status") or "").strip().lower()
+            if pub.get("proved") is True or st_pub in _CLOSED_TASK_STATUSES or _has_hard_flag(pub):
+                with self._watch_pool_lock:
+                    self._watch_pool.pop(key, None)
+                continue
+
+            if kind == "awaiting_premises":
+                rd = str(pub.get("readiness") or "").strip().lower()
+                blk = _safe_int_val(pub.get("blocking_count"))
+                if rd in _UNREADY_READINESS_VALUES or (blk is not None and blk > 0):
+                    with self._watch_pool_lock:
+                        cur = self._watch_pool.get(key)
+                        if cur is not None:
+                            cur["next_check_mono"] = time.monotonic() + WATCH_POOL_AWAITING_FALLBACK_INTERVAL
+                            cur["checks"] = int(cur.get("checks") or 0) + 1
+                            self._watch_pool.move_to_end(key)
+                    continue
+            elif kind == "pending" and not allow_pending:
+                pv_now = _safe_int_val(pub.get("pending_verifications"))
+                if pv_now is not None and pv_now > 0:
+                    record_pending_cooldown(prob, tid, pv_now, source="watch_pool_recheck")
+                    with self._watch_pool_lock:
+                        cur = self._watch_pool.get(key)
+                        if cur is not None:
+                            cur["next_check_mono"] = time.monotonic() + PENDING_COOLDOWN_SECONDS
+                            cur["checks"] = int(cur.get("checks") or 0) + 1
+                            self._watch_pool.move_to_end(key)
+                    continue
+
+            # 满足解锁或待核验回零条件：先移出观察池，再重走完整预筛（含 hard_flag、方案 A 研究级、期望分与待核验）
+            with self._watch_pool_lock:
+                self._watch_pool.pop(key, None)
+
+            proved_ids_for_prob = scan_results[prob][2] if (scan_results and prob in scan_results) else None
+            ok, reason, gap = prefilter_candidate(
+                prob,
+                tid,
+                site,
+                proved_ids=proved_ids_for_prob,
+                allow_research=bool(cfg["allow_research"]),
+                allow_low_point_research=bool(cfg.get("allow_low_point_research", True)),
+                research_max_dim_l=int(cfg.get("research_max_dim_l", DEFAULT_RESEARCH_MAX_DIM_L)),
+                allow_target=bool(cfg["allow_target"]),
+                allow_pending=allow_pending,
+                max_points=int(cfg["max_points"]),
+                live_points=pub.get("points") if isinstance(pub.get("points"), int) else None,
+                live_meta=pub,
+                allow_zero_expected_points=bool(cfg.get("allow_zero_expected_points", False)),
+                min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
+            )
+            if not ok:
+                new_kind = self._maybe_add_to_watch_pool(prob, tid, reason)
+                if new_kind:
+                    log(f"[观察池] [{prob}] {tid} 复查仍暂不可做（{reason}），保留观察({new_kind})")
+                else:
+                    log(f"[观察池] [{prob}] {tid} 复查命中过滤条件（{reason}），已永久移出观察池")
+                continue
+
+            kind_zh = "前置依赖解锁" if kind == "awaiting_premises" else "待核验回零回流"
+            log(f"[观察池] [{prob}] {tid} 观察池解锁/回流重派（{kind_zh}｜{reason}）")
+            snap = _build_prepare_snapshot(gap) if isinstance(gap, dict) else None
+            pts = (
+                pub.get("points")
+                if isinstance(pub.get("points"), int)
+                else (gap.get("points_base") if isinstance(gap, dict) and isinstance(gap.get("points_base"), int) else None)
+            )
+            fp_tag = (
+                (match_exact_fastpass_difficulty_tag(gap) or (RESEARCH_DIFFICULTY_TAG_LABEL if match_research_difficulty_tag(gap) else ""))
+                if isinstance(gap, dict)
+                else ""
+            )
+            enriched = {
+                "id": tid,
+                "points": pts,
+                "expected_points": gap.get("_expected_points") if isinstance(gap, dict) and isinstance(gap.get("_expected_points"), int) else None,
+                "raw_points": gap.get("_raw_points") if isinstance(gap, dict) and isinstance(gap.get("_raw_points"), int) else pts,
+                "multiplier": gap.get("_multiplier") if isinstance(gap, dict) and isinstance(gap.get("_multiplier"), (int, float)) else None,
+                "role": str((gap or {}).get("role") or ""),
+                "reported_users": pub.get("reported_users"),
+                "pending_verifications": pub.get("pending_verifications"),
+                "plain_zh": (snap or {}).get("plain_zh") or "",
+                "fastpass_difficulty_tag": fp_tag,
+                "prepare_snapshot": snap,
+                "prefilter_reason": reason,
+            }
+            self._dispatch_passed(prob, [enriched])
+            re_dispatched.append((prob, tid, kind))
+
+        return re_dispatched
 
     def run_single_scan(self) -> dict[str, Any]:
         """执行一轮全研究台并发扫描、增量更新基线、预筛并分发通过的新候选。"""
@@ -9664,6 +10126,7 @@ class MonitorEngine:
                 if prob not in results:
                     continue
                 all_ids, candidates, proved_ids = results[prob]
+                self._mark_desk_proved_progress(prob, proved_ids)
                 with self._seen_lock:
                     if prob not in self._seen_by_problem:
                         self._seen_by_problem[prob] = set(all_ids)
@@ -9690,7 +10153,9 @@ class MonitorEngine:
                     desk_skipped = len(skipped)
                     for stid, sreason in skipped:
                         prefilter_skipped_total += 1
-                        log(f"[预筛跳过] [{prob}] {stid} | 原因: {sreason}")
+                        wp_kind = self._maybe_add_to_watch_pool(prob, stid, sreason)
+                        wp_note = f" [已入观察池:{wp_kind}]" if wp_kind else ""
+                        log(f"[预筛跳过] [{prob}] {stid} | 原因: {sreason}{wp_note}")
                     if passed:
                         desk_passed = len(passed)
                         triggered_count += len(passed)
@@ -9711,8 +10176,11 @@ class MonitorEngine:
                 with self._seen_lock:
                     save_seen_state(self._state_path, self._seen_by_problem, cfg["mode"])
 
-            # 本轮扫描末尾：复用本轮快照执行溢出队列清理与未提交在途题目巡检
+            # 本轮扫描末尾：复用本轮快照执行溢出队列清理、未提交在途题目巡检与空闲观察池按需复查
             self.reconcile_pending_and_inflight(scan_results=results, mode=cfg["mode"])
+            watch_dispatched = self.recheck_watch_pool(scan_results=results)
+            if watch_dispatched:
+                triggered_count += len(watch_dispatched)
 
             if initialized:
                 log(f"已为 {len(initialized)} 个新研究台建立基线（耗时 {elapsed:.1f}s）：{', '.join(initialized)}")
@@ -11144,21 +11612,30 @@ class MonitorEngine:
         return keys
 
     def _run_backlog_scan_and_dispatch(self, *, dry_run: bool = False) -> dict[str, Any]:
-        """执行存量开放题检索（不限积分，全量拉取 + 前置依赖全部已证完硬约束 + 中文题面 难度：简单/中等/困难），自动入槽并把余题转入接力队列。"""
+        """执行存量开放题检索（简单/中等/困难不限积分 + 可选低分可做研究级方案 A，严查 hard_flag、前置依赖与待核验）。"""
         t0 = time.monotonic()
         cfg = self.get_config()
         mcfg = self.get_resolved_model()
         problems: list[str] = list(cfg["problems"])
         site = str(cfg.get("site") or DEFAULT_SITE)
         allow_pending = bool(cfg.get("allow_pending"))
+        allow_research = bool(cfg.get("allow_research"))
+        allow_low_point_research = bool(cfg.get("allow_low_point_research", True))
+        research_max_dim_l = int(cfg.get("research_max_dim_l", DEFAULT_RESEARCH_MAX_DIM_L))
+        max_points = int(cfg.get("max_points") or 450)
         include_conjectures = bool(cfg.get("include_conjectures"))
         ov_enabled = bool(cfg.get("overflow_enabled", True))
         ov_max = int(cfg.get("overflow_max_size", 0) or 0)
         workers = max(1, min(int(cfg.get("workers") or 6), 8))
 
+        res_hint = (
+            f" + 低分可做研究级(pts<{max_points}, L<={research_max_dim_l})"
+            if allow_low_point_research
+            else ""
+        )
         log(
             f"[存量扫荡] 开始全量扫描 {len(problems)} 个已启用研究台的存量开放题"
-            f"（匹配中文题面：难度：简单 / 难度：中等 / 难度：困难，严查前置依赖已证完，不限积分）..."
+            f"（匹配中文题面：难度：简单 / 难度：中等 / 难度：困难{res_hint}，严查 hard_flag 与前置依赖已证完）..."
         )
 
         # 收集当前活跃槽位、后台静默核验池与排队区已有题目，严格去重（绝不触碰 self._seen_by_problem 基线）
@@ -11174,6 +11651,12 @@ class MonitorEngine:
         hard_flag_skip_lock = threading.Lock()
         pending_skipped_count = 0
         pending_skip_lock = threading.Lock()
+        research_skipped_count = 0
+        research_skip_lock = threading.Lock()
+        research_passed_count = 0
+        research_pass_lock = threading.Lock()
+        points_gate_skipped_count = 0
+        points_gate_skip_lock = threading.Lock()
         proved_cache_lock = threading.Lock()
         desk_proved_cache: dict[str, set[str] | None] = {}
 
@@ -11237,10 +11720,27 @@ class MonitorEngine:
                     if rep is not None and rep > 0:
                         continue
                     desk_items.append(meta)
-                # 优先检查积分较低的粗筛候选；对大池研究台同步用服务端 v3 -q 补齐所有分值段含中文难度标签的开放题
+                # 阶段一前置提速：
+                # 1) 仅将低分开放题（points < max_points，或未知分值）直接纳入候选，避免数百道 1000~5000 分的高分研究级老题白跑阶段二详情拉取；
+                # 2) 对大池或含高分题的研究台，通过服务端 v3 -q 精准召回全分值段的“难度：简单/中等/困难”开放题（自带中文题面，零浪费）。
                 desk_items.sort(key=lambda m: (m.get("points") if isinstance(m.get("points"), int) else 999999, str(m.get("id") or "")))
-                selected_by_id: dict[str, dict[str, Any]] = {str(m["id"]): m for m in desk_items[:40]}
-                if len(desk_items) > 40:
+                low_items: list[dict[str, Any]] = []
+                high_items_skipped = 0
+                for m in desk_items:
+                    m_pts = m.get("points") if isinstance(m.get("points"), int) and not isinstance(m.get("points"), bool) else None
+                    # 若已带有中文题面且直接命中简单/中等/困难，无论分值都保留
+                    if match_exact_zh_difficulty_tag(m):
+                        low_items.append(m)
+                        continue
+                    if max_points > 0 and m_pts is not None and m_pts >= max_points:
+                        high_items_skipped += 1
+                        continue
+                    low_items.append(m)
+                if high_items_skipped > 0:
+                    research_skipped_count += high_items_skipped
+                low_pt_cap = 80 if allow_low_point_research else 40
+                selected_by_id: dict[str, dict[str, Any]] = {str(m["id"]): m for m in low_items[:low_pt_cap]}
+                if high_items_skipped > 0 or len(low_items) > low_pt_cap:
                     for tid, v3_meta in self._fetch_backlog_v3_difficulty_tasks(prob, site).items():
                         if (prob, tid) in existing_keys:
                             continue
@@ -11276,15 +11776,19 @@ class MonitorEngine:
                         rep = self._extract_reported_users(merged_meta)
                         if rep is not None and rep > 0:
                             continue
+                        # 若该高分题此前被计入 high_items_skipped，现经简单/中等/困难召回，修正跳过计数
+                        base_pts = base_meta.get("points") if isinstance(base_meta.get("points"), int) and not isinstance(base_meta.get("points"), bool) else None
+                        if tid not in selected_by_id and max_points > 0 and base_pts is not None and base_pts >= max_points and research_skipped_count > 0:
+                            research_skipped_count -= 1
                         selected_by_id[tid] = merged_meta
                 for meta in selected_by_id.values():
                     coarse_candidates.append((prob, meta))
 
         coarse_count = len(coarse_candidates)
 
-        # 2. 对粗筛候选精确检查中文题面难度标签 + hard_flag 标记 + 前置依赖全部已证完硬条件（不限积分）
+        # 2. 对粗筛候选精确检查中文题面难度标签（含可选方案 A 低分可做研究级）+ hard_flag + 前置依赖 + 待核验
         def _inspect_candidate(prob: str, meta: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-            nonlocal dep_skipped_count, hard_flag_skipped_count
+            nonlocal dep_skipped_count, hard_flag_skipped_count, pending_skipped_count, research_skipped_count, research_passed_count, points_gate_skipped_count
             if self._stop_event.is_set() or self.status == "stopping":
                 return None
             tid = str(meta.get("id") or "").strip()
@@ -11293,21 +11797,28 @@ class MonitorEngine:
             if _has_hard_flag(meta):
                 with hard_flag_skip_lock:
                     hard_flag_skipped_count += 1
-                hf_desc = _format_hard_flag_reason(meta)
-                log(f"[存量扫荡] 跳过 [{prob}] {tid}：已标记超难题(hard_flag{(': ' + hf_desc) if hf_desc else ''})")
                 return None
             if meta.get("challenge_only"):
                 return None
+            meta_pts = meta.get("points") if isinstance(meta.get("points"), int) and not isinstance(meta.get("points"), bool) else None
             gap_detail: dict[str, Any] | None = None
             has_inline_zh = bool(
                 (isinstance(meta.get("plain_statement"), dict) and meta["plain_statement"].get("zh"))
                 or (isinstance(meta.get("plain_statement"), str) and meta.get("plain_statement"))
                 or meta.get("plain_zh")
             )
+            is_low_pt_research_candidate = False
             if has_inline_zh:
                 fp_tag = match_exact_zh_difficulty_tag(meta)
                 if not fp_tag:
-                    return None
+                    if allow_low_point_research and match_research_difficulty_tag(meta):
+                        if max_points > 0 and meta_pts is not None and meta_pts >= max_points:
+                            with research_skip_lock:
+                                research_skipped_count += 1
+                            return None
+                        is_low_pt_research_candidate = True
+                    else:
+                        return None
                 gap_detail = dict(meta) if dry_run else (self._fetch_backlog_task_detail(prob, tid, site) or dict(meta))
             else:
                 gap_detail = self._fetch_backlog_task_detail(prob, tid, site)
@@ -11315,7 +11826,10 @@ class MonitorEngine:
                     return None
                 fp_tag = match_exact_zh_difficulty_tag(gap_detail)
                 if not fp_tag:
-                    return None
+                    if allow_low_point_research and match_research_difficulty_tag(gap_detail):
+                        is_low_pt_research_candidate = True
+                    else:
+                        return None
 
             # 结合详情再次确认开放、非 hard_flag / challenge_only、无人做、无待核验与前置依赖全部已证完
             st_detail = str(gap_detail.get("status") or meta.get("status") or "").strip().lower()
@@ -11324,10 +11838,18 @@ class MonitorEngine:
             if _has_hard_flag(gap_detail, meta):
                 with hard_flag_skip_lock:
                     hard_flag_skipped_count += 1
-                hf_desc = _format_hard_flag_reason(gap_detail, meta)
-                log(f"[存量扫荡] 跳过 [{prob}] {tid}：已标记超难题(hard_flag{(': ' + hf_desc) if hf_desc else ''})")
                 return None
             if gap_detail.get("challenge_only") or meta.get("challenge_only"):
+                return None
+            pts = meta_pts if isinstance(meta_pts, int) else (
+                gap_detail.get("points") if isinstance(gap_detail.get("points"), int) and not isinstance(gap_detail.get("points"), bool) else (
+                    gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) and not isinstance(gap_detail.get("points_base"), bool) else None
+                )
+            )
+            # 研究级候选提前按积分上限短路，避免再浪费公开接口与 v3 show 往返
+            if is_low_pt_research_candidate and isinstance(pts, int) and max_points > 0 and pts >= max_points:
+                with research_skip_lock:
+                    research_skipped_count += 1
                 return None
             proved_ids_for_dep: set[str] | None = None
             if _extract_dep_ids(gap_detail, meta):
@@ -11336,12 +11858,12 @@ class MonitorEngine:
                 with dep_skip_lock:
                     dep_skipped_count += 1
                 return None
+            pub_live: dict[str, Any] | None = None
             if not allow_pending:
-                cd_rem, cd_pv, _cd_src = get_pending_cooldown_remaining(prob, tid)
+                cd_rem, _cd_pv, _cd_src = get_pending_cooldown_remaining(prob, tid)
                 if cd_rem > 0.0:
                     with pending_skip_lock:
                         pending_skipped_count += 1
-                    log(f"[存量扫荡] 跳过 [{prob}] {tid}：待核验冷却中（剩余 {int(round(cd_rem))}s，此前 pending={cd_pv}）")
                     return None
                 pv = _extract_pending_verifications(gap_detail, meta)
                 if pv is None:
@@ -11353,26 +11875,18 @@ class MonitorEngine:
                         if _has_hard_flag(pub_live):
                             with hard_flag_skip_lock:
                                 hard_flag_skipped_count += 1
-                            hf_desc = _format_hard_flag_reason(pub_live)
-                            log(f"[存量扫荡] 跳过 [{prob}] {tid}：已标记超难题(hard_flag{(': ' + hf_desc) if hf_desc else ''})")
                             return None
                         pv = _safe_int_val(pub_live.get("pending_verifications"))
                 if pv is not None and pv > 0:
                     record_pending_cooldown(prob, tid, pv, source="backlog_public_api")
                     with pending_skip_lock:
                         pending_skipped_count += 1
-                    log(f"[存量扫荡] 跳过 [{prob}] {tid}：已有 {pv} 份待核验（官网实时接口，已入 5 分钟冷却）")
                     return None
             rep = self._extract_reported_users(gap_detail)
             if rep is None:
                 rep = self._extract_reported_users(meta)
             if rep is not None and rep > 0:
                 return None
-            pts = meta.get("points") if isinstance(meta.get("points"), int) and not isinstance(meta.get("points"), bool) else (
-                gap_detail.get("points") if isinstance(gap_detail.get("points"), int) and not isinstance(gap_detail.get("points"), bool) else (
-                    gap_detail.get("points_base") if isinstance(gap_detail.get("points_base"), int) and not isinstance(gap_detail.get("points_base"), bool) else None
-                )
-            )
             # 0-token v3 show 预览：拦截已关闭、hard_flag、待核验以及 0 分/低于最低预期实得分门槛的题
             v3_prev = fetch_v3_task_preview(tid, site)
             exp_pts: int | None = None
@@ -11385,8 +11899,6 @@ class MonitorEngine:
                 if _has_hard_flag(v3_prev):
                     with hard_flag_skip_lock:
                         hard_flag_skipped_count += 1
-                    hf_desc = _format_hard_flag_reason(v3_prev)
-                    log(f"[存量扫荡] 跳过 [{prob}] {tid}：已标记超难题(hard_flag{(': ' + hf_desc) if hf_desc else ''}，0-token 拦截)")
                     return None
                 if v3_prev.get("challenge_only"):
                     return None
@@ -11396,14 +11908,48 @@ class MonitorEngine:
                         record_pending_cooldown(prob, tid, pv_v3, source="backlog_v3")
                         with pending_skip_lock:
                             pending_skipped_count += 1
-                        log(f"[存量扫荡] 跳过 [{prob}] {tid}：已有 {pv_v3} 份待核验（0-token 拦截，已入 5 分钟冷却）")
                         return None
                 exp_pts = v3_prev.get("expected_points")
                 raw_pts = v3_prev.get("raw_points") if isinstance(v3_prev.get("raw_points"), int) else pts
                 mult = v3_prev.get("multiplier")
                 if isinstance(v3_prev.get("points"), int):
                     pts = v3_prev["points"]
-            ok_pts, pts_reason = evaluate_expected_points_gate(
+
+            # 方案 A：低分可做【难度：研究级】严检（points < max_points + 强化版 evaluate_gap_prefilter + battle_rating.dims.L <= 阈值）
+            if is_low_pt_research_candidate:
+                if not (isinstance(pts, int) and max_points > 0 and pts < max_points):
+                    with research_skip_lock:
+                        research_skipped_count += 1
+                    return None
+                # 合并 battle_rating 供 dims.L 判定
+                live_meta_merged = dict(meta)
+                if isinstance(pub_live, dict) and isinstance(pub_live.get("battle_rating"), dict) and not isinstance(live_meta_merged.get("battle_rating"), dict):
+                    live_meta_merged["battle_rating"] = pub_live.get("battle_rating")
+                ok_res, res_reason = evaluate_gap_prefilter(
+                    gap_detail,
+                    proved_ids=proved_ids_for_dep,
+                    allow_research=allow_research,
+                    allow_low_point_research=allow_low_point_research,
+                    research_max_dim_l=research_max_dim_l,
+                    allow_target=bool(cfg.get("allow_target")),
+                    allow_pending=allow_pending,
+                    max_points=max_points,
+                    live_points=pts,
+                    live_meta=live_meta_merged,
+                    allow_zero_expected_points=bool(cfg.get("allow_zero_expected_points", False)),
+                    min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
+                    v3_preview=v3_prev,
+                )
+                if not ok_res:
+                    with research_skip_lock:
+                        research_skipped_count += 1
+                    return None
+                with research_pass_lock:
+                    research_passed_count += 1
+                fp_tag = RESEARCH_DIFFICULTY_TAG_LABEL
+                log(f"[存量扫荡] 低分可做研究级放行 [{prob}] {tid}（{res_reason}）")
+
+            ok_pts, _pts_reason = evaluate_expected_points_gate(
                 exp_pts,
                 raw_pts,
                 mult,
@@ -11411,7 +11957,8 @@ class MonitorEngine:
                 min_expected_points=int(cfg.get("min_expected_points", 0) or 0),
             )
             if not ok_pts:
-                log(f"[存量扫荡] 跳过 [{prob}] {tid}：{pts_reason}")
+                with points_gate_skip_lock:
+                    points_gate_skipped_count += 1
                 return None
 
             snap = _build_prepare_snapshot(gap_detail, template=str(gap_detail.get("_prepare_template") or ""))
@@ -11541,16 +12088,22 @@ class MonitorEngine:
             else:
                 extra_note = f"，达到排队上限（{ov_max}）略过其余 {skipped_overflow} 题"
         filter_notes: list[str] = []
+        if research_passed_count > 0:
+            filter_notes.append(f"含低分可做研究级放行 {research_passed_count} 题")
+        if research_skipped_count > 0:
+            filter_notes.append(f"因研究级超分/红线/复杂度过滤 {research_skipped_count} 题")
         if pending_skipped_count > 0:
             filter_notes.append(f"因待核验/冷却过滤 {pending_skipped_count} 题")
         if hard_flag_skipped_count > 0:
             filter_notes.append(f"因 hard_flag 过滤 {hard_flag_skipped_count} 题")
         if dep_skipped_count > 0:
             filter_notes.append(f"因前置依赖未证完过滤 {dep_skipped_count} 题")
+        if points_gate_skipped_count > 0:
+            filter_notes.append(f"因预期实得分过滤 {points_gate_skipped_count} 题")
         filter_note_str = f"（{'，'.join(filter_notes)}）" if filter_notes else ""
         log(
             f"[存量扫荡] 扫描完成（{ok_desks}/{len(problems)} 台，耗时 {elapsed:.1f}s）："
-            f"拉取开放题 {total_open_fetched} 道 -> 粗筛候选 {coarse_count} 道 -> 匹配中文难度命中 {len(matched)} 题{filter_note_str}，"
+            f"拉取开放题 {total_open_fetched} 道 -> 粗筛候选 {coarse_count} 道 -> 匹配命中 {len(matched)} 题{filter_note_str}，"
             f"已派发 {dispatched_count} 题进入槽位攻关，{queued_count} 题加入溢出接力队列{extra_note}。"
         )
         return {
@@ -11560,9 +12113,12 @@ class MonitorEngine:
             "open_fetched": total_open_fetched,
             "coarse_candidates": coarse_count,
             "matched": len(matched),
+            "research_passed": research_passed_count,
+            "research_skipped": research_skipped_count,
             "pending_skipped": pending_skipped_count,
             "hard_flag_skipped": hard_flag_skipped_count,
             "dep_skipped": dep_skipped_count,
+            "points_gate_skipped": points_gate_skipped_count,
             "matched_items": [
                 {"problem": p, "id": it["id"], "points": it.get("points"), "tag": it.get("fastpass_difficulty_tag")}
                 for p, it in matched
