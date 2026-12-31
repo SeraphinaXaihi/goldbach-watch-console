@@ -62,13 +62,16 @@ STATE_FILE = SCRIPT_DIR / ".watch_tasks_seen.json"
 LOCK_FILE = SCRIPT_DIR / ".watch_tasks_agy.lock"
 WEB_CONFIG_FILE = SCRIPT_DIR / ".watch_tasks_web_config.json"
 HISTORY_FILE = SCRIPT_DIR / ".watch_tasks_history.json"
+STATS_ARCHIVE_FILE = SCRIPT_DIR / ".watch_tasks_stats_archive.json"
+PENDING_RECEIPTS_FILE = SCRIPT_DIR / ".watch_tasks_pending_receipts.json"
+RULE_SENTINEL_FILE = SCRIPT_DIR / ".watch_tasks_rule_sentinel.json"
 RATE_STATE_FILE = SCRIPT_DIR / ".watch_tasks_rate_state.json"
 OVERFLOW_QUEUE_FILE = SCRIPT_DIR / ".watch_tasks_overflow_queue.json"
 LOG_DIR = SCRIPT_DIR / "watch_tasks_logs"
 RESUBMIT_WORKTREE_DIR = WORKTREES_DIR / "resubmit-runner"
 UPDATE_BACKUP_DIR = SCRIPT_DIR / ".update_backup"
 
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.1.3"
 DEFAULT_GITHUB_REPO = "SeraphinaXaihi/goldbach-watch-console"
 GITHUB_REPO = (os.environ.get("GOLDBACH_WATCH_GITHUB_REPO") or DEFAULT_GITHUB_REPO).strip() or DEFAULT_GITHUB_REPO
 UPDATE_WHITELIST_FILES: tuple[str, ...] = (
@@ -91,6 +94,12 @@ DEFAULT_WAIT_TIMEOUT_SECONDS = 600  # status --wait 最多维持 10 分钟
 DEFAULT_LEAN_WARMUP_INTERVAL = 300  # 空闲时每 5 分钟轻触一次核心 Mathlib .olean 页缓存
 DEFAULT_OVERFLOW_RECONCILE_INTERVAL = 35.0  # 后台独立状态巡检（在途槽位/排队/待补交）周期（秒）
 DEFAULT_BG_VERIFY_POLL_INTERVAL = 12.0      # 后台静默核验池轮询间隔（秒）
+PENDING_RECEIPT_MAX_AGE_SECONDS = 12 * 3600.0  # WAIT_TIMEOUT 收据最长持续追踪 12 小时后归档
+PENDING_RECEIPT_MAX_PER_TICK = 3            # 单轮最多查询 3 条到期收据，严格节流防 429
+PENDING_RECEIPT_MAX_ITEMS = 128             # 待追回收据持久化上限，防长期运行内存增长
+RULE_SENTINEL_INTERVAL_SECONDS = 1800.0     # 平台规则变动哨兵低频巡检周期（30 分钟）
+THROTTLE_ALERT_THRESHOLD = 3                # 连续触发 3 次及以上 429 或慢排队退避时触发限流预警
+THROTTLE_ALERT_COOLDOWN_SECONDS = 900.0     # 同类限流预警最小间隔（15 分钟防刷屏）
 DEFAULT_RATE_PRUNE_INTERVAL = 12.0  # 60 分钟滑动窗口后台定时修剪与广播周期（秒）
 RATE_LIMIT_WINDOW_SECONDS = 3600    # 平台近 60 分钟 ACCEPTED 滑动窗口时长（秒）
 DEFAULT_HOURLY_ACCEPT_LIMIT = 12    # 平台近 60 分钟提交通过上限（12 题）
@@ -3362,6 +3371,10 @@ def fetch_public_task_live_status(
     status_str = "proved" if proved else ("closed" if claims_closed else "open")
     pv = _extract_pending_verifications(data)
     br_raw = data.get("battle_rating") if isinstance(data.get("battle_rating"), dict) else None
+    try:
+        _record_public_task_schema_keys(base, data)
+    except Exception:
+        pass
     parsed: dict[str, Any] = {
         "id": tid,
         "problem": prob,
@@ -3518,6 +3531,59 @@ def fetch_platform_scoring_tiers(
         "exempt_cut": True,
         "tiers": [dict(t) for t in OFFICIAL_DEFAULT_SCORING_TIERS],
     }
+
+
+_PUBLIC_TASK_SCHEMA_LOCK = threading.Lock()
+_LAST_PUBLIC_TASK_SCHEMA_BY_SITE: dict[str, list[str]] = {}
+_RULE_SENTINEL_TRACKED_TASK_FIELDS: tuple[str, ...] = (
+    "id",
+    "proved",
+    "resolved",
+    "claims_closed",
+    "pending_verifications",
+    "hard_flag",
+    "readiness",
+    "blocking_count",
+    "battle_rating",
+    "points",
+    "refutation",
+)
+
+
+def _record_public_task_schema_keys(site: str, data: dict[str, Any]) -> None:
+    """记录最近观测到的公开任务接口关键字段集合（零额外请求供规则哨兵比对）。"""
+    if not isinstance(data, dict):
+        return
+    base = str(site or DEFAULT_SITE).strip().rstrip("/")
+    observed = sorted(k for k in _RULE_SENTINEL_TRACKED_TASK_FIELDS if k in data)
+    if observed:
+        with _PUBLIC_TASK_SCHEMA_LOCK:
+            _LAST_PUBLIC_TASK_SCHEMA_BY_SITE[base] = observed
+
+
+def get_observed_public_task_schema_keys(site: str) -> list[str]:
+    base = str(site or DEFAULT_SITE).strip().rstrip("/")
+    with _PUBLIC_TASK_SCHEMA_LOCK:
+        return list(_LAST_PUBLIC_TASK_SCHEMA_BY_SITE.get(base) or [])
+
+
+def get_cached_scoring_tiers_enabled(site: str) -> bool | None:
+    """返回缓存中平台 scoring-tiers 的实时 enabled 状态；仅在来自 live_api 且未过期时返回布尔值，否则返回 None。"""
+    base_url = str(site or DEFAULT_SITE).strip().rstrip("/")
+    now_mono = time.monotonic()
+    with _SCORING_TIERS_CACHE_LOCK:
+        hit = _SCORING_TIERS_CACHE.get(base_url)
+        if hit is not None and (now_mono - hit[0]) < SCORING_TIERS_CACHE_TTL_SECONDS:
+            cfg = hit[1]
+            if isinstance(cfg, dict) and cfg.get("source") == "live_api":
+                return bool(cfg.get("enabled", True))
+    return None
+
+
+def invalidate_v3_preview_cache() -> None:
+    """平台计分规则变动时立即清空 v3 show 预览缓存，防止旧折算分数误伤可做题目。"""
+    with _V3_PREVIEW_CACHE_LOCK:
+        _V3_PREVIEW_CACHE.clear()
 
 
 def _normalize_ranking_points(val: Any) -> int | float | None:
@@ -4014,8 +4080,10 @@ def _format_hard_flag_reason(*objs: Any) -> str:
     return ""
 
 
-def parse_v3_task_preview(raw_data: Any) -> dict[str, Any] | None:
-    """解析 `goldbach_cli.py v3 show <task_id>` 返回的 JSON，统一提取原分、预期实得分、倍率、档位、总分、待核验份数与 hard_flag。"""
+def parse_v3_task_preview(raw_data: Any, *, tiers_enabled: bool | None = None) -> dict[str, Any] | None:
+    """解析 `goldbach_cli.py v3 show <task_id>` 返回的 JSON，统一提取原分、预期实得分、倍率、档位、总分、待核验份数与 hard_flag。
+    当平台实时 `scoring-tiers.enabled` 为 False 时，动态校准为全额得分（multiplier=1.0, reduced=False），避免旧折算字段误伤可做题目。
+    """
     if not isinstance(raw_data, dict):
         return None
     obj = raw_data.get("task") if isinstance(raw_data.get("task"), dict) else raw_data
@@ -4041,6 +4109,10 @@ def parse_v3_task_preview(raw_data: Any) -> dict[str, Any] | None:
     reduced = bool(sp.get("reduced")) if "reduced" in sp else (
         expected_points is not None and raw_points is not None and expected_points < raw_points
     )
+    if tiers_enabled is False and raw_points is not None:
+        expected_points = raw_points
+        multiplier = 1.0
+        reduced = False
 
     pv = _extract_pending_verifications(obj, raw_data if raw_data is not obj else None)
     if pv is None:
@@ -4106,9 +4178,15 @@ def fetch_v3_task_preview(
         data = run_goldbach_cli(["v3", "show", tid], site=site, timeout=timeout, cwd=WORK_DIR)
     except Exception:
         return None
-    parsed = parse_v3_task_preview(data)
+    tiers_enabled = get_cached_scoring_tiers_enabled(site)
+    parsed = parse_v3_task_preview(data, tiers_enabled=tiers_enabled)
     if parsed is None:
         return None
+    # 若本地尚无实时 scoring-tiers 缓存且 v3 show 返回了折算/低分预览，实时核验一次 scoring-tiers 避免旧规则误伤
+    if tiers_enabled is None and parsed.get("reduced"):
+        t_cfg = fetch_platform_scoring_tiers(site, timeout=6)
+        if t_cfg.get("source") == "live_api" and t_cfg.get("enabled") is False:
+            parsed = parse_v3_task_preview(data, tiers_enabled=False) or parsed
     with _V3_PREVIEW_CACHE_LOCK:
         if cache_key not in _V3_PREVIEW_CACHE and len(_V3_PREVIEW_CACHE) >= 256:
             oldest_k = min(_V3_PREVIEW_CACHE.items(), key=lambda kv: kv[1][0])[0]
@@ -5025,6 +5103,38 @@ class _CatalogueFastClient:
         self._tokens: float = float(CATALOGUE_SAFE_BATCH_LIMIT)
         self._last_refill_mono: float = time.monotonic()
         self._cooldown_until_mono: float = 0.0
+        self._consecutive_throttle_hits: int = 0
+        self._last_throttle_alert_mono: float = 0.0
+        self._throttle_alert_cb: Callable[[int, str], None] | None = None
+
+    def set_throttle_alert_callback(self, cb: Callable[[int, str], None] | None) -> None:
+        with self._rate_lock:
+            self._throttle_alert_cb = cb
+
+    def _note_throttle_hit(self, reason: str) -> None:
+        cb: Callable[[int, str], None] | None = None
+        hits = 0
+        with self._rate_lock:
+            self._consecutive_throttle_hits += 1
+            hits = self._consecutive_throttle_hits
+            now = time.monotonic()
+            if (
+                hits >= THROTTLE_ALERT_THRESHOLD
+                and (now - self._last_throttle_alert_mono) >= THROTTLE_ALERT_COOLDOWN_SECONDS
+            ):
+                self._last_throttle_alert_mono = now
+                cb = self._throttle_alert_cb
+        if cb is not None:
+            try:
+                cb(hits, reason)
+            except Exception:
+                pass
+        elif hits == THROTTLE_ALERT_THRESHOLD:
+            log(f"[限流预警] /api/catalogue-status 已连续触发 {hits} 次 429 或慢排队退避（{reason}），平台可能已收紧限流策略！")
+
+    def _note_fast_success(self) -> None:
+        with self._rate_lock:
+            self._consecutive_throttle_hits = 0
 
     def _refill_tokens_locked(self, now: float | None = None) -> float:
         t = now if now is not None else time.monotonic()
@@ -5071,6 +5181,7 @@ class _CatalogueFastClient:
             self._tokens = 0.0
             self._last_refill_mono = now
             self._cooldown_until_mono = max(self._cooldown_until_mono, now + delay)
+        self._note_throttle_hit(f"HTTP 429 (Retry-After={int(round(delay))}s)")
         return delay
 
     def _record_slow_tarpit(self, ttfb_s: float) -> None:
@@ -5082,6 +5193,7 @@ class _CatalogueFastClient:
             # 仅在严重排队时补充短暂避让冷却，让服务端漏桶有足够时间回补
             if ttfb_s >= 5.0:
                 self._cooldown_until_mono = max(self._cooldown_until_mono, now + 6.0)
+        self._note_throttle_hit(f"Nginx 慢排队 TTFB={ttfb_s:.1f}s")
 
     @staticmethod
     def _cache_dir() -> Path:
@@ -5284,6 +5396,8 @@ class _CatalogueFastClient:
                 raise RuntimeError(f"HTTP {status} from catalogue-status")
             if ttfb_s >= CATALOGUE_SLOW_TTFB_SECONDS:
                 self._record_slow_tarpit(ttfb_s)
+            else:
+                self._note_fast_success()
 
             if raw_body and content_enc == "gzip":
                 try:
@@ -6971,7 +7085,29 @@ def launch_agy_worker(
                         log(f"[429补交] [{problem}] {lead_id} 未检测到有效本地证明提交（{preserved.get('error') or '无新增 commit'}），已跳过入待补交槽。")
                 except Exception as exc_rl:
                     log(f"[429补交] 保全 [{problem}] {lead_id} 成品异常（忽略）: {exc_rl}")
-            finish_summary = (slot_desc, status_tag, detail, format_agy_token_usage(run_usage), elapsed_s, final_pts)
+            # 保留未结案收据快照（用于 WAIT_TIMEOUT 后 0-Token 持久化低频持续追踪最终裁决）
+            pending_receipt_payload: dict[str, Any] | None = None
+            if status_tag == "WAIT_TIMEOUT":
+                rp = outcome_meta.get("receipt_path")
+                if not isinstance(rp, Path) or not rp.is_file():
+                    rec_fb = find_uploaded_submission_receipt(work_dir, set(task_ids), t_start_wall)
+                    if rec_fb is not None and isinstance(rec_fb.get("receipt_path"), Path):
+                        rp = rec_fb["receipt_path"]
+                if isinstance(rp, Path) and rp.is_file():
+                    try:
+                        parsed_r = json.loads(rp.read_text(encoding="utf-8", errors="replace"))
+                        if isinstance(parsed_r, dict) and parsed_r.get("token"):
+                            pending_receipt_payload = {
+                                "receipt_state": parsed_r,
+                                "receipt_path": str(rp),
+                                "submission_id": str(outcome_meta.get("submission_id") or parsed_r.get("submission_id") or parsed_r.get("id") or ""),
+                                "site": site,
+                                "submitted_ts": float(outcome_meta.get("wait_started_wall_ts") or time.time()),
+                            }
+                    except (OSError, ValueError):
+                        pending_receipt_payload = None
+
+            finish_summary = (slot_desc, status_tag, detail, format_agy_token_usage(run_usage), elapsed_s, final_pts, pending_receipt_payload)
         except Exception as exc:
             elapsed_s = time.monotonic() - t_start
             err_msg = f"启动或运行 agy 失败（槽位 #{slot_idx} [{problem}] {lead_id}）: {exc}"
@@ -7020,11 +7156,12 @@ def launch_agy_worker(
                     f"后台静默核验继续跟踪最终裁决。"
                 )
             elif finish_summary is not None:
-                f_slot_desc, f_status_tag, f_detail, f_usage_str, f_elapsed_s, f_final_pts = finish_summary
+                f_slot_desc, f_status_tag, f_detail, f_usage_str, f_elapsed_s, f_final_pts = finish_summary[:6]
+                f_pending_receipt = finish_summary[6] if len(finish_summary) > 6 else None
                 eff_log_name = "" if (precheck_intercepted and not log_file.exists()) else log_file.name
                 if on_task_finished is not None:
                     try:
-                        on_task_finished({
+                        rec_payload: dict[str, Any] = {
                             "id": f"{ts}_{lead_id}_{slot_idx}",
                             "finished_at": now_str(),
                             "finished_ts": time.time(),
@@ -7041,7 +7178,10 @@ def launch_agy_worker(
                             "elapsed_seconds": round(f_elapsed_s, 1),
                             "usage": usage_payload,
                             "log_file": eff_log_name,
-                        })
+                        }
+                        if isinstance(f_pending_receipt, dict):
+                            rec_payload["_pending_receipt"] = f_pending_receipt
+                        on_task_finished(rec_payload)
                     except Exception:
                         pass
 
@@ -7395,6 +7535,302 @@ def save_history_records(records: list[dict[str, Any]], path: Path = HISTORY_FIL
         log(f"警告：保存历史战报 {path.name} 失败: {exc}")
 
 
+_STATS_STATUS_KEY_MAP: dict[str, str] = {
+    "ACCEPTED": "accepted",
+    "SUPERSEDED": "superseded",
+    "CLOSED": "closed",
+    "SKIPPED": "skipped",
+    "REJECTED": "rejected",
+    "PREEMPTED": "preempted",
+    "WAIT_TIMEOUT": "wait_timeout",
+    "TERMINATED": "terminated",
+    "RATE_LIMITED": "rate_limited",
+}
+_STATS_NUMERIC_KEYS: tuple[str, ...] = (
+    "total_runs",
+    "accepted",
+    "superseded",
+    "closed",
+    "skipped",
+    "rejected",
+    "preempted",
+    "wait_timeout",
+    "terminated",
+    "rate_limited",
+    "error",
+    "total_points",
+    "total_tokens",
+    "input_tokens",
+    "output_tokens",
+    "thinking_tokens",
+    "cache_read_tokens",
+)
+
+
+def _empty_stats_dict(started_at: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {"started_at": started_at}
+    for k in _STATS_NUMERIC_KEYS:
+        out[k] = 0
+    return out
+
+
+def _record_status_to_stat_key(status: Any) -> str:
+    tag = str(status or "").strip().upper()
+    return _STATS_STATUS_KEY_MAP.get(tag, "error")
+
+
+def _parse_history_record_ts(record: dict[str, Any]) -> float | None:
+    fts = record.get("finished_ts")
+    if isinstance(fts, (int, float)) and not isinstance(fts, bool) and float(fts) > 0:
+        return float(fts)
+    fat = str(record.get("finished_at") or "").strip()
+    if fat:
+        try:
+            return datetime.strptime(fat[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            pass
+    return None
+
+
+def _apply_record_to_stats(stats: dict[str, Any], record: dict[str, Any], *, sign: int = 1) -> None:
+    """将单条历史战报累加（sign=+1）或扣除（sign=-1）到统计字典，保持与原有战绩口径 100% 一致。"""
+    if not isinstance(record, dict):
+        return
+    step = 1 if sign >= 0 else -1
+    tag = str(record.get("status") or "").strip().upper()
+    stat_key = _record_status_to_stat_key(tag)
+    usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
+    pts = record.get("points")
+
+    stats["total_runs"] = max(0, int(stats.get("total_runs") or 0) + step)
+    stats[stat_key] = max(0, int(stats.get(stat_key) or 0) + step)
+    if tag == "ACCEPTED" and isinstance(pts, (int, float)) and not isinstance(pts, bool) and pts > 0:
+        stats["total_points"] = max(0, int(stats.get("total_points") or 0) + step * int(round(pts)))
+    stats["total_tokens"] = max(0, int(stats.get("total_tokens") or 0) + step * int(usage.get("total") or 0))
+    stats["input_tokens"] = max(0, int(stats.get("input_tokens") or 0) + step * int(usage.get("input") or 0))
+    stats["output_tokens"] = max(0, int(stats.get("output_tokens") or 0) + step * int(usage.get("output") or 0))
+    stats["thinking_tokens"] = max(0, int(stats.get("thinking_tokens") or 0) + step * int(usage.get("thinking") or 0))
+    stats["cache_read_tokens"] = max(0, int(stats.get("cache_read_tokens") or 0) + step * int(usage.get("cache_read") or 0))
+
+
+def _merge_stats_dicts(base: dict[str, Any], extra: dict[str, Any], *, started_at: str = "") -> dict[str, Any]:
+    out = _empty_stats_dict(started_at or str(base.get("started_at") or ""))
+    for k in _STATS_NUMERIC_KEYS:
+        out[k] = max(0, int(base.get(k) or 0) + int(extra.get(k) or 0))
+    return out
+
+
+def load_stats_archive(path: Path = STATS_ARCHIVE_FILE) -> dict[str, Any]:
+    """加载超出历史最大条数裁剪前归档的累计战绩基数（文件不存在或损坏时安全回退全 0）。"""
+    out = _empty_stats_dict("")
+    if not path.is_file():
+        return out
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        src = data.get("stats") if isinstance(data, dict) and isinstance(data.get("stats"), dict) else (data if isinstance(data, dict) else {})
+        if isinstance(src, dict):
+            for k in _STATS_NUMERIC_KEYS:
+                v = src.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    out[k] = max(0, int(v))
+    except Exception as exc:
+        log(f"警告：读取历史战绩归档基数 {path.name} 失败，将使用空基数（{exc}）")
+    return out
+
+
+def save_stats_archive(stats: dict[str, Any], path: Path = STATS_ARCHIVE_FILE) -> None:
+    try:
+        clean = {k: max(0, int(stats.get(k) or 0)) for k in _STATS_NUMERIC_KEYS}
+        _atomic_write_json(path, {"updated_at": now_str(), "stats": clean})
+    except Exception as exc:
+        log(f"警告：保存历史战绩归档基数 {path.name} 失败: {exc}")
+
+
+def _compute_pending_receipt_next_interval(age_seconds: float) -> float:
+    """渐进退避轮询间隔：前 30 分钟每 2 分钟，30m~2h 每 5 分钟，2h~12h 每 10 分钟。"""
+    if age_seconds < 1800.0:
+        return 120.0
+    if age_seconds < 7200.0:
+        return 300.0
+    return 600.0
+
+
+def load_pending_receipts(path: Path = PENDING_RECEIPTS_FILE) -> dict[str, dict[str, Any]]:
+    """加载持久化的 WAIT_TIMEOUT 未结案收据（自动过滤无效或已超 12h 归档上限的条目）。"""
+    out: dict[str, dict[str, Any]] = {}
+    if not path.is_file():
+        return out
+    now_ts = time.time()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        items = data.get("items") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        if isinstance(items, list):
+            for raw in items[:PENDING_RECEIPT_MAX_ITEMS]:
+                if not isinstance(raw, dict):
+                    continue
+                prob = str(raw.get("problem") or "").strip()
+                tid = str(raw.get("task_id") or "").strip()
+                rstate = raw.get("receipt_state")
+                if not prob or not tid or not isinstance(rstate, dict) or not rstate.get("token"):
+                    continue
+                sub_ts = float(raw.get("submitted_ts") or now_ts)
+                if (now_ts - sub_ts) >= PENDING_RECEIPT_MAX_AGE_SECONDS:
+                    continue
+                key = str(raw.get("key") or f"{prob}:{tid}")
+                out[key] = {
+                    "key": key,
+                    "history_id": str(raw.get("history_id") or ""),
+                    "problem": prob,
+                    "task_id": tid,
+                    "submission_id": str(raw.get("submission_id") or rstate.get("submission_id") or ""),
+                    "receipt_state": dict(rstate),
+                    "receipt_path": str(raw.get("receipt_path") or ""),
+                    "site": str(raw.get("site") or DEFAULT_SITE),
+                    "slot": int(raw.get("slot") or 0),
+                    "points": raw.get("points") if isinstance(raw.get("points"), int) else None,
+                    "submitted_ts": sub_ts,
+                    "next_check_ts": float(raw.get("next_check_ts") or now_ts),
+                    "last_check_ts": float(raw.get("last_check_ts") or 0.0),
+                    "check_count": int(raw.get("check_count") or 0),
+                    "created_at": str(raw.get("created_at") or now_str()),
+                }
+    except Exception as exc:
+        log(f"警告：读取未结案收据持久化 {path.name} 失败，将使用空队列（{exc}）")
+    return out
+
+
+def save_pending_receipts(items_map: dict[str, dict[str, Any]], path: Path = PENDING_RECEIPTS_FILE) -> None:
+    try:
+        items = list(items_map.values())[-PENDING_RECEIPT_MAX_ITEMS:]
+        _atomic_write_json(path, {"updated_at": now_str(), "count": len(items), "items": items})
+    except Exception as exc:
+        log(f"警告：保存未结案收据 {path.name} 失败: {exc}")
+
+
+def load_rule_sentinel_state(path: Path = RULE_SENTINEL_FILE) -> dict[str, Any]:
+    """加载平台规则变动哨兵快照与前端提醒状态。"""
+    default_state: dict[str, Any] = {
+        "snapshot": {},
+        "active_alert": None,
+        "dismissed_alert_id": "",
+        "last_checked_at": "",
+        "last_checked_ts": 0.0,
+    }
+    if not path.is_file():
+        return default_state
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "snapshot": dict(data.get("snapshot") or {}) if isinstance(data.get("snapshot"), dict) else {},
+                "active_alert": dict(data["active_alert"]) if isinstance(data.get("active_alert"), dict) else None,
+                "dismissed_alert_id": str(data.get("dismissed_alert_id") or ""),
+                "last_checked_at": str(data.get("last_checked_at") or ""),
+                "last_checked_ts": float(data.get("last_checked_ts") or 0.0),
+            }
+    except Exception as exc:
+        log(f"警告：读取平台规则哨兵状态 {path.name} 失败（{exc}）")
+    return default_state
+
+
+def save_rule_sentinel_state(state: dict[str, Any], path: Path = RULE_SENTINEL_FILE) -> None:
+    try:
+        _atomic_write_json(path, {
+            "updated_at": now_str(),
+            "snapshot": state.get("snapshot") or {},
+            "active_alert": state.get("active_alert"),
+            "dismissed_alert_id": str(state.get("dismissed_alert_id") or ""),
+            "last_checked_at": str(state.get("last_checked_at") or ""),
+            "last_checked_ts": float(state.get("last_checked_ts") or 0.0),
+        })
+    except Exception as exc:
+        log(f"警告：保存平台规则哨兵状态 {path.name} 失败: {exc}")
+
+
+def _summarize_scoring_tiers_snapshot(cfg: dict[str, Any]) -> dict[str, Any]:
+    """提取 scoring-tiers 的可比对轻量结构（过滤动态噪声，保留 enabled/exempt 与各档核心系数）。"""
+    tiers_summary: list[dict[str, Any]] = []
+    for raw in (cfg.get("tiers") or []):
+        if not isinstance(raw, dict):
+            continue
+        tiers_summary.append({
+            "name": str(raw.get("name") or raw.get("label") or "").strip(),
+            "min_user_points": _safe_int_val(raw.get("min_user_points") if "min_user_points" in raw else raw.get("min_points")) or 0,
+            "min_full_task_points": _safe_int_val(raw.get("min_full_task_points") if "min_full_task_points" in raw else raw.get("full_credit_threshold")) or 0,
+            "multiplier": round(float(_safe_float_val(raw.get("multiplier")) if _safe_float_val(raw.get("multiplier")) is not None else 1.0), 4),
+            "zero_below_task_points": _safe_int_val(raw.get("zero_below_task_points")) or 0,
+        })
+    tiers_summary.sort(key=lambda x: x["min_user_points"])
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "exempt_refute": bool(cfg.get("exempt_refute", False)),
+        "exempt_cut": bool(cfg.get("exempt_cut", True)),
+        "tiers": tiers_summary,
+    }
+
+
+def diff_rule_sentinel_snapshots(old_snap: dict[str, Any], new_snap: dict[str, Any]) -> list[str]:
+    """比对前后两份平台规则快照，返回人类可读的变更条目列表（空列表表示无实质变化）。"""
+    if not old_snap or not new_snap:
+        return []
+    changes: list[str] = []
+    old_st = old_snap.get("scoring_tiers") if isinstance(old_snap.get("scoring_tiers"), dict) else {}
+    new_st = new_snap.get("scoring_tiers") if isinstance(new_snap.get("scoring_tiers"), dict) else {}
+    if old_st and new_st:
+        if old_st.get("enabled") != new_st.get("enabled"):
+            changes.append(f"分段打折开关 enabled: {old_st.get('enabled')} → {new_st.get('enabled')}")
+        if old_st.get("exempt_refute") != new_st.get("exempt_refute"):
+            changes.append(f"证伪豁免 exempt_refute: {old_st.get('exempt_refute')} → {new_st.get('exempt_refute')}")
+        if old_st.get("exempt_cut") != new_st.get("exempt_cut"):
+            changes.append(f"拆题豁免 exempt_cut: {old_st.get('exempt_cut')} → {new_st.get('exempt_cut')}")
+        old_tiers = old_st.get("tiers") if isinstance(old_st.get("tiers"), list) else []
+        new_tiers = new_st.get("tiers") if isinstance(new_st.get("tiers"), list) else []
+        if old_tiers != new_tiers:
+            old_map = {t.get("min_user_points"): t for t in old_tiers if isinstance(t, dict)}
+            new_map = {t.get("min_user_points"): t for t in new_tiers if isinstance(t, dict)}
+            all_keys = sorted(set(old_map.keys()) | set(new_map.keys()), key=lambda x: int(x or 0))
+            tier_diffs: list[str] = []
+            for k in all_keys:
+                ot = old_map.get(k)
+                nt = new_map.get(k)
+                if ot == nt:
+                    continue
+                if ot is None and nt is not None:
+                    tier_diffs.append(f"新增档位 {nt.get('name')}(≥{k}分, 系数{nt.get('multiplier')})")
+                elif nt is None and ot is not None:
+                    tier_diffs.append(f"移除档位 {ot.get('name')}(≥{k}分)")
+                elif ot is not None and nt is not None:
+                    sub_d: list[str] = []
+                    if ot.get("multiplier") != nt.get("multiplier"):
+                        sub_d.append(f"系数 {ot.get('multiplier')}→{nt.get('multiplier')}")
+                    if ot.get("min_full_task_points") != nt.get("min_full_task_points"):
+                        sub_d.append(f"全额门槛 {ot.get('min_full_task_points')}→{nt.get('min_full_task_points')}")
+                    if ot.get("zero_below_task_points") != nt.get("zero_below_task_points"):
+                        sub_d.append(f"归零线 {ot.get('zero_below_task_points')}→{nt.get('zero_below_task_points')}")
+                    if sub_d:
+                        tier_diffs.append(f"{nt.get('name') or ot.get('name')}: {', '.join(sub_d)}")
+            if tier_diffs:
+                changes.append("档位规则变动：" + "；".join(tier_diffs))
+            else:
+                changes.append(f"档位配置已更新（{len(old_tiers)} 档 → {len(new_tiers)} 档）")
+
+    old_fields = old_snap.get("public_task_fields")
+    new_fields = new_snap.get("public_task_fields")
+    if isinstance(old_fields, list) and old_fields and isinstance(new_fields, list) and new_fields:
+        old_set = set(old_fields)
+        new_set = set(new_fields)
+        added = sorted(new_set - old_set)
+        removed = sorted(old_set - new_set)
+        if added or removed:
+            parts: list[str] = []
+            if added:
+                parts.append(f"新增 {', '.join(added)}")
+            if removed:
+                parts.append(f"缺失 {', '.join(removed)}")
+            changes.append(f"公开任务接口字段变动：{'；'.join(parts)}")
+    return changes
+
+
 def load_rate_state(
     path: Path = RATE_STATE_FILE,
     *,
@@ -7566,6 +8002,9 @@ class MonitorEngine:
         persist_config: bool = False,
         config_path: Path = WEB_CONFIG_FILE,
         history_path: Path = HISTORY_FILE,
+        stats_archive_path: Path = STATS_ARCHIVE_FILE,
+        pending_receipts_path: Path = PENDING_RECEIPTS_FILE,
+        rule_sentinel_path: Path = RULE_SENTINEL_FILE,
         state_path: Path = STATE_FILE,
         lock_path: Path = LOCK_FILE,
         rate_state_path: Path = RATE_STATE_FILE,
@@ -7575,6 +8014,9 @@ class MonitorEngine:
         self._persist_config = persist_config
         self._config_path = config_path
         self._history_path = history_path
+        self._stats_archive_path = stats_archive_path
+        self._pending_receipts_path = pending_receipts_path
+        self._rule_sentinel_path = rule_sentinel_path
         self._state_path = state_path
         self._rate_state_path = rate_state_path
         self._overflow_queue_path = overflow_queue_path
@@ -7692,26 +8134,10 @@ class MonitorEngine:
             "error": "",
         }
         self._stats_lock = threading.Lock()
-        self._session_stats: dict[str, Any] = {
-            "started_at": self._started_wall,
-            "total_runs": 0,
-            "accepted": 0,
-            "superseded": 0,
-            "closed": 0,
-            "skipped": 0,
-            "rejected": 0,
-            "preempted": 0,
-            "wait_timeout": 0,
-            "terminated": 0,
-            "rate_limited": 0,
-            "error": 0,
-            "total_points": 0,
-            "total_tokens": 0,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "thinking_tokens": 0,
-            "cache_read_tokens": 0,
-        }
+        self._started_wall_ts = time.time()
+        self._session_stats: dict[str, Any] = _empty_stats_dict(self._started_wall)
+        self._stats_archive: dict[str, Any] = load_stats_archive(self._stats_archive_path)
+        self._session_record_ids: set[str] = set()
 
         self._handoff_lock = threading.Lock()
         self._bg_verify_lock = threading.Lock()
@@ -7720,12 +8146,20 @@ class MonitorEngine:
         self._bg_verify_wake = threading.Event()
         self._bg_verify_thread: threading.Thread | None = None
 
+        self._pending_receipts_lock = threading.Lock()
+        self._pending_receipts: dict[str, dict[str, Any]] = load_pending_receipts(self._pending_receipts_path)
+
+        self._rule_sentinel_lock = threading.Lock()
+        self._rule_sentinel_state: dict[str, Any] = load_rule_sentinel_state(self._rule_sentinel_path)
+        self._last_rule_sentinel_mono: float = 0.0
+
         self.guard = AgyConcurrencyGuard(
             lock_path,
             max_slots=self._effective_slots(),
             on_state_change=self._on_guard_state_changed,
             on_slot_waiting=self._on_slot_entered_waiting,
         )
+        _CATALOGUE_FAST_CLIENT.set_throttle_alert_callback(self._on_catalogue_throttle_warning)
         self._log_listener_registered = False
         self._register_log_sink()
 
@@ -7804,51 +8238,83 @@ class MonitorEngine:
     def _on_prewarm_done(self, _ok: bool) -> None:
         self.events.publish("state", {"prewarm": get_prewarm_status()})
 
+    def _persist_stats_archive_locked(self) -> None:
+        if self._persist_config or self._stats_archive_path != STATS_ARCHIVE_FILE:
+            save_stats_archive(self._stats_archive, self._stats_archive_path)
+
+    def _compute_stats_scopes(self, *, now_ts: float | None = None) -> dict[str, dict[str, Any]]:
+        """同时聚合三组战绩统计口径：session（本次启动）、7d（近 7 天）、all（归档基数 + 全量历史）。"""
+        cur = time.time() if now_ts is None else float(now_ts)
+        cutoff_7d = cur - 7.0 * 86400.0
+        with self._history_lock:
+            hist_snap = list(self._history)
+        with self._stats_lock:
+            session_copy = dict(self._session_stats)
+            archive_copy = dict(self._stats_archive)
+
+        stats_7d = _empty_stats_dict("")
+        stats_hist = _empty_stats_dict("")
+        for rec in hist_snap:
+            _apply_record_to_stats(stats_hist, rec, sign=1)
+            rts = _parse_history_record_ts(rec)
+            if rts is not None and rts >= cutoff_7d:
+                _apply_record_to_stats(stats_7d, rec, sign=1)
+        stats_all = _merge_stats_dicts(archive_copy, stats_hist, started_at="")
+        return {
+            "session": session_copy,
+            "7d": stats_7d,
+            "all": stats_all,
+        }
+
     def _record_task_finished(self, record: dict[str, Any]) -> None:
+        clean_record = dict(record)
+        pending_receipt = clean_record.pop("_pending_receipt", None)
+
+        dropped_records: list[dict[str, Any]] = []
         with self._history_io_lock:
             with self._history_lock:
-                self._history.insert(0, record)
-                del self._history[MAX_HISTORY_ITEMS:]
+                self._history.insert(0, clean_record)
+                if len(self._history) > MAX_HISTORY_ITEMS:
+                    dropped_records = self._history[MAX_HISTORY_ITEMS:]
+                    del self._history[MAX_HISTORY_ITEMS:]
                 snapshot = list(self._history)
+            if dropped_records:
+                with self._stats_lock:
+                    for old_rec in dropped_records:
+                        _apply_record_to_stats(self._stats_archive, old_rec, sign=1)
+                    self._persist_stats_archive_locked()
             save_history_records(snapshot, self._history_path)
 
-        tag = str(record.get("status") or "").upper()
-        usage = record.get("usage") if isinstance(record.get("usage"), dict) else {}
-        pts = record.get("points")
+        tag = str(clean_record.get("status") or "").upper()
+        rec_id = str(clean_record.get("id") or "")
         with self._stats_lock:
-            self._session_stats["total_runs"] += 1
-            stat_key = {
-                "ACCEPTED": "accepted",
-                "SUPERSEDED": "superseded",
-                "CLOSED": "closed",
-                "SKIPPED": "skipped",
-                "REJECTED": "rejected",
-                "PREEMPTED": "preempted",
-                "WAIT_TIMEOUT": "wait_timeout",
-                "TERMINATED": "terminated",
-                "RATE_LIMITED": "rate_limited",
-            }.get(tag, "error")
-            self._session_stats[stat_key] = int(self._session_stats.get(stat_key, 0)) + 1
-            if tag == "ACCEPTED" and isinstance(pts, int) and pts > 0:
-                self._session_stats["total_points"] += pts
-            self._session_stats["total_tokens"] += int(usage.get("total") or 0)
-            self._session_stats["input_tokens"] += int(usage.get("input") or 0)
-            self._session_stats["output_tokens"] += int(usage.get("output") or 0)
-            self._session_stats["thinking_tokens"] += int(usage.get("thinking") or 0)
-            self._session_stats["cache_read_tokens"] += int(usage.get("cache_read") or 0)
-            stats_copy = dict(self._session_stats)
+            _apply_record_to_stats(self._session_stats, clean_record, sign=1)
+            if rec_id:
+                self._session_record_ids.add(rec_id)
+                if len(self._session_record_ids) > 2000:
+                    self._session_record_ids.clear()
+
+        if tag == "WAIT_TIMEOUT" and isinstance(pending_receipt, dict):
+            self._register_pending_receipt(clean_record, pending_receipt)
+
+        stats_scopes = self._compute_stats_scopes()
+        stats_copy = dict(stats_scopes["session"])
 
         if tag == "ACCEPTED":
-            fts = record.get("finished_ts")
+            fts = clean_record.get("finished_ts")
             self._record_accept_timestamp(float(fts) if isinstance(fts, (int, float)) else time.time())
             self.refresh_user_tier_profile_async(force=True)
         elif tag in ("SKIPPED", "PREEMPTED"):
-            rec_prob = str(record.get("problem") or "").strip()
-            rec_tid = str(record.get("task_id") or "").strip()
-            rec_detail = str(record.get("detail") or "")
+            rec_prob = str(clean_record.get("problem") or "").strip()
+            rec_tid = str(clean_record.get("task_id") or "").strip()
+            rec_detail = str(clean_record.get("detail") or "")
             if rec_prob and rec_tid and _classify_watch_pool_skip_reason(rec_detail) == "pending":
                 self._maybe_add_to_watch_pool(rec_prob, rec_tid, rec_detail)
-        self.events.publish("history", {"record": record, "stats": stats_copy})
+        self.events.publish("history", {
+            "record": clean_record,
+            "stats": stats_copy,
+            "stats_scopes": stats_scopes,
+        })
 
     def _persist_rate_state_locked(self) -> None:
         if self._persist_config or self._rate_state_path != RATE_STATE_FILE:
@@ -8166,7 +8632,7 @@ class MonitorEngine:
             full_detail = f"{tid} {verdict_detail}{sid_part}（总耗时 {total_elapsed:.0f}s）"
 
             log(f"[后台核验] [{prob}] {tid} 结算完成 | 状态={verdict_tag} | {full_detail}")
-            self._record_task_finished({
+            rec_out: dict[str, Any] = {
                 "id": f"bgverify_{int(cur_ts)}_{tid}_{done_entry.get('slot') or 0}",
                 "finished_at": now_str(),
                 "finished_ts": cur_ts,
@@ -8189,9 +8655,288 @@ class MonitorEngine:
                     "cache_read": int(usage.get("cache_read") or 0),
                 },
                 "log_file": str(done_entry.get("log_file") or ""),
-            })
+            }
+            if verdict_tag == "WAIT_TIMEOUT":
+                r_st = done_entry.get("receipt_state")
+                if isinstance(r_st, dict) and r_st.get("token"):
+                    r_p = done_entry.get("receipt_path")
+                    rec_out["_pending_receipt"] = {
+                        "receipt_state": dict(r_st),
+                        "receipt_path": str(r_p) if isinstance(r_p, Path) else str(r_p or ""),
+                        "submission_id": sid,
+                        "site": str(done_entry.get("site") or DEFAULT_SITE),
+                        "submitted_ts": float(done_entry.get("wait_started_wall_ts") or cur_ts),
+                    }
+            self._record_task_finished(rec_out)
             self.events.publish("state", {"bg_verifications": self._get_bg_verifications_snapshot(cur_ts)})
             settled += 1
+        return settled
+
+    def _persist_pending_receipts_locked(self) -> None:
+        if self._persist_config or self._pending_receipts_path != PENDING_RECEIPTS_FILE:
+            save_pending_receipts(self._pending_receipts, self._pending_receipts_path)
+
+    def _get_pending_receipts_snapshot(self, now_ts: float | None = None) -> list[dict[str, Any]]:
+        cur = time.time() if now_ts is None else float(now_ts)
+        rows: list[dict[str, Any]] = []
+        with self._pending_receipts_lock:
+            for item in self._pending_receipts.values():
+                sub_ts = float(item.get("submitted_ts") or cur)
+                nxt_ts = float(item.get("next_check_ts") or cur)
+                rows.append({
+                    "problem": str(item.get("problem") or ""),
+                    "task_id": str(item.get("task_id") or ""),
+                    "submission_id": str(item.get("submission_id") or ""),
+                    "points": item.get("points"),
+                    "age_seconds": round(max(0.0, cur - sub_ts), 1),
+                    "next_check_in": round(max(0.0, nxt_ts - cur), 1),
+                    "check_count": int(item.get("check_count") or 0),
+                    "created_at": str(item.get("created_at") or ""),
+                })
+        rows.sort(key=lambda x: x["age_seconds"])
+        return rows
+
+    def _register_pending_receipt(self, history_record: dict[str, Any], receipt_payload: dict[str, Any]) -> bool:
+        """将 WAIT_TIMEOUT 未结案收据转入 0-Token 持久化低频追踪队列（前30m每2m / 30m~2h每5m / 2~12h每10m）。"""
+        rstate = receipt_payload.get("receipt_state")
+        if not isinstance(rstate, dict) or not rstate.get("token"):
+            return False
+        prob = str(history_record.get("problem") or "").strip()
+        tid = str(history_record.get("task_id") or "").strip()
+        if not prob or not tid:
+            return False
+        now_ts = time.time()
+        sub_ts = float(receipt_payload.get("submitted_ts") or now_ts)
+        if (now_ts - sub_ts) >= PENDING_RECEIPT_MAX_AGE_SECONDS:
+            return False
+        key = f"{prob}:{tid}"
+        next_iv = _compute_pending_receipt_next_interval(max(0.0, now_ts - sub_ts))
+        entry = {
+            "key": key,
+            "history_id": str(history_record.get("id") or ""),
+            "problem": prob,
+            "task_id": tid,
+            "submission_id": str(receipt_payload.get("submission_id") or rstate.get("submission_id") or ""),
+            "receipt_state": dict(rstate),
+            "receipt_path": str(receipt_payload.get("receipt_path") or ""),
+            "site": str(receipt_payload.get("site") or self.get_config().get("site") or DEFAULT_SITE),
+            "slot": int(history_record.get("slot") or 0),
+            "points": history_record.get("points") if isinstance(history_record.get("points"), int) else None,
+            "submitted_ts": sub_ts,
+            "next_check_ts": now_ts + next_iv,
+            "last_check_ts": now_ts,
+            "check_count": 0,
+            "created_at": now_str(),
+        }
+        with self._pending_receipts_lock:
+            self._pending_receipts[key] = entry
+            while len(self._pending_receipts) > PENDING_RECEIPT_MAX_ITEMS:
+                oldest_k = min(self._pending_receipts.items(), key=lambda kv: float(kv[1].get("submitted_ts") or 0.0))[0]
+                self._pending_receipts.pop(oldest_k, None)
+            self._persist_pending_receipts_locked()
+        self._ensure_bg_verify_worker_started()
+        self._bg_verify_wake.set()
+        sid_disp = f" (sid={entry['submission_id'][:10]})" if entry["submission_id"] else ""
+        log(f"[后台追踪] [{prob}] {tid}{sid_disp} 已转入 0-Token 持久化低频追踪（最长 12 小时，自动追回终态并回写战报）。")
+        self.events.publish("state", {"pending_receipts": self._get_pending_receipts_snapshot(now_ts)})
+        return True
+
+    def _recover_history_record_verdict(
+        self,
+        *,
+        history_id: str,
+        problem: str,
+        task_id: str,
+        new_status: str,
+        new_points: int | None,
+        verdict_detail: str,
+        submission_id: str = "",
+        settled_ts: float | None = None,
+    ) -> dict[str, Any] | None:
+        """追回真实终态后原地更新历史战报记录、重算多周期统计并广播 SSE。"""
+        cur_ts = time.time() if settled_ts is None else float(settled_ts)
+        updated_rec: dict[str, Any] | None = None
+        old_rec_copy: dict[str, Any] | None = None
+        found_in_history = False
+
+        with self._history_io_lock:
+            with self._history_lock:
+                target_idx: int | None = None
+                if history_id:
+                    for i, rec in enumerate(self._history):
+                        if str(rec.get("id") or "") == history_id:
+                            target_idx = i
+                            break
+                if target_idx is None:
+                    for i, rec in enumerate(self._history):
+                        if (
+                            str(rec.get("problem") or "") == problem
+                            and str(rec.get("task_id") or "") == task_id
+                            and str(rec.get("status") or "").upper() == "WAIT_TIMEOUT"
+                        ):
+                            target_idx = i
+                            break
+                if target_idx is not None:
+                    found_in_history = True
+                    rec = self._history[target_idx]
+                    old_rec_copy = dict(rec)
+                    old_status = str(rec.get("status") or "WAIT_TIMEOUT").upper()
+                    rec["status"] = new_status
+                    if isinstance(new_points, int):
+                        rec["points"] = new_points
+                    rec["recovered_from"] = old_status
+                    rec["settled_at"] = now_str()
+                    sid_part = f"，sid={submission_id[:10]}" if submission_id else ""
+                    rec["detail"] = f"后台追回终态：{task_id} 已由 {old_status} 更新为 {new_status}（{verdict_detail}{sid_part}）"
+                    updated_rec = dict(rec)
+                snapshot = list(self._history)
+            if found_in_history:
+                save_history_records(snapshot, self._history_path)
+
+        with self._stats_lock:
+            if found_in_history and old_rec_copy is not None and updated_rec is not None:
+                rec_id = str(updated_rec.get("id") or "")
+                rec_ts = _parse_history_record_ts(old_rec_copy)
+                in_session = (rec_id and rec_id in self._session_record_ids) or (
+                    rec_ts is not None and rec_ts >= self._started_wall_ts
+                )
+                if in_session:
+                    _apply_record_to_stats(self._session_stats, old_rec_copy, sign=-1)
+                    _apply_record_to_stats(self._session_stats, updated_rec, sign=1)
+            else:
+                # 极少数情况：原 WAIT_TIMEOUT 记录已被裁剪进归档基数，原地修正归档基数中的终态与积分
+                old_key = _record_status_to_stat_key("WAIT_TIMEOUT")
+                new_key = _record_status_to_stat_key(new_status)
+                if int(self._stats_archive.get(old_key) or 0) > 0:
+                    self._stats_archive[old_key] = int(self._stats_archive[old_key]) - 1
+                    self._stats_archive[new_key] = int(self._stats_archive.get(new_key) or 0) + 1
+                    if new_status == "ACCEPTED" and isinstance(new_points, int) and new_points > 0:
+                        self._stats_archive["total_points"] = int(self._stats_archive.get("total_points") or 0) + new_points
+                    self._persist_stats_archive_locked()
+
+        stats_scopes = self._compute_stats_scopes(now_ts=cur_ts)
+        if new_status == "ACCEPTED":
+            self._record_accept_timestamp(cur_ts)
+            self.refresh_user_tier_profile_async(force=True)
+
+        old_st_lbl = str((old_rec_copy or {}).get("status") or "WAIT_TIMEOUT").upper()
+        pts_note = f"（实得积分={new_points}）" if isinstance(new_points, int) and new_status == "ACCEPTED" else ""
+        log(f"[后台追踪] 后台追回终态：[{problem}] {task_id} 已由 {old_st_lbl} 更新为 {new_status}{pts_note} | {verdict_detail}")
+        self.events.publish("history", {
+            "record": updated_rec,
+            "updated": True,
+            "stats": dict(stats_scopes["session"]),
+            "stats_scopes": stats_scopes,
+        })
+        return updated_rec
+
+    def _run_pending_receipts_tick(self, *, now_ts: float | None = None, force: bool = False) -> int:
+        """0-Token 持久化未结案收据低频渐进退避轮询：单轮最多查 3 条防 429，超 12 小时自动归档。"""
+        if self._bg_verify_stop.is_set() or self.status == "stopping":
+            return 0
+        cur_ts = time.time() if now_ts is None else float(now_ts)
+        with self._pending_receipts_lock:
+            entries = list(self._pending_receipts.items())
+        if not entries:
+            return 0
+
+        archived_keys: list[tuple[str, str, str]] = []
+        due_keys: list[str] = []
+        for key, item in entries:
+            sub_ts = float(item.get("submitted_ts") or cur_ts)
+            age_s = max(0.0, cur_ts - sub_ts)
+            if age_s >= PENDING_RECEIPT_MAX_AGE_SECONDS:
+                archived_keys.append((key, str(item.get("problem") or ""), str(item.get("task_id") or "")))
+                continue
+            nxt_ts = float(item.get("next_check_ts") or 0.0)
+            if force or cur_ts >= nxt_ts:
+                due_keys.append(key)
+
+        if archived_keys:
+            with self._pending_receipts_lock:
+                for key, prob, tid in archived_keys:
+                    if self._pending_receipts.pop(key, None) is not None:
+                        log(f"[后台追踪] [{prob}] {tid} 已持续追踪满 12 小时仍未出终态，自动归档停止轮询。")
+                self._persist_pending_receipts_locked()
+            self.events.publish("state", {"pending_receipts": self._get_pending_receipts_snapshot(cur_ts)})
+
+        if not due_keys:
+            return 0
+
+        # 优先检查最早到期项，单轮最多查询 PENDING_RECEIPT_MAX_PER_TICK 条严格防 429
+        due_keys.sort(key=lambda k: float((self._pending_receipts.get(k) or {}).get("next_check_ts") or 0.0))
+        batch_keys = due_keys[:PENDING_RECEIPT_MAX_PER_TICK]
+
+        settled = 0
+        changed = False
+        for idx, key in enumerate(batch_keys):
+            if self._bg_verify_stop.is_set() or self.status == "stopping":
+                break
+            if idx > 0:
+                time.sleep(0.35)
+            with self._pending_receipts_lock:
+                entry = self._pending_receipts.get(key)
+                if entry is None:
+                    continue
+                receipt_state = dict(entry.get("receipt_state") or {})
+                site = str(entry.get("site") or DEFAULT_SITE)
+                sub_ts = float(entry.get("submitted_ts") or cur_ts)
+
+            info = query_receipt_state_once(receipt_state, site)
+            check_now = time.time() if now_ts is None else float(now_ts)
+            verdict_tag = ""
+            verdict_detail = ""
+            settled_pts: int | None = None
+
+            if isinstance(info, dict):
+                if isinstance(info.get("points"), int):
+                    settled_pts = int(info["points"])
+                st_val = str(info.get("state") or "").strip().lower()
+                rel = str(info.get("release_reason") or "").strip().lower()
+                if st_val == "accepted":
+                    verdict_tag = "ACCEPTED"
+                    verdict_detail = f"平台权威核验已通过，实得积分={settled_pts if settled_pts is not None else '?'}"
+                elif st_val == "released" and rel == "superseded":
+                    verdict_tag = "SUPERSEDED"
+                    verdict_detail = "已被更早提交抢先通过（superseded）"
+                elif st_val in ("rejected", "expired", "error", "released"):
+                    verdict_tag = "REJECTED"
+                    verdict_detail = f"核验未通过（state={st_val}{f', reason={rel}' if rel else ''}）"
+
+            if verdict_tag:
+                with self._pending_receipts_lock:
+                    done = self._pending_receipts.pop(key, None)
+                    self._persist_pending_receipts_locked()
+                changed = True
+                if done is not None:
+                    final_pts = settled_pts if settled_pts is not None else done.get("points")
+                    self._recover_history_record_verdict(
+                        history_id=str(done.get("history_id") or ""),
+                        problem=str(done.get("problem") or ""),
+                        task_id=str(done.get("task_id") or ""),
+                        new_status=verdict_tag,
+                        new_points=final_pts if isinstance(final_pts, int) else None,
+                        verdict_detail=verdict_detail,
+                        submission_id=str(done.get("submission_id") or ""),
+                        settled_ts=check_now,
+                    )
+                    settled += 1
+            else:
+                age_s = max(0.0, check_now - sub_ts)
+                next_iv = _compute_pending_receipt_next_interval(age_s)
+                with self._pending_receipts_lock:
+                    cur_entry = self._pending_receipts.get(key)
+                    if cur_entry is not None:
+                        if isinstance(settled_pts, int):
+                            cur_entry["points"] = settled_pts
+                        cur_entry["last_check_ts"] = check_now
+                        cur_entry["next_check_ts"] = check_now + next_iv
+                        cur_entry["check_count"] = int(cur_entry.get("check_count") or 0) + 1
+                        self._persist_pending_receipts_locked()
+                        changed = True
+
+        if changed:
+            self.events.publish("state", {"pending_receipts": self._get_pending_receipts_snapshot(cur_ts)})
         return settled
 
     def _bg_verify_loop(self) -> None:
@@ -8200,8 +8945,121 @@ class MonitorEngine:
                 self._run_bg_verify_tick()
             except Exception as exc:
                 log(f"[后台核验] 后台静默核验轮询异常（忽略）: {exc}")
+            try:
+                self._run_pending_receipts_tick()
+            except Exception as exc:
+                log(f"[后台追踪] 持久化收据低频追踪异常（忽略）: {exc}")
             self._bg_verify_wake.wait(timeout=DEFAULT_BG_VERIFY_POLL_INTERVAL)
             self._bg_verify_wake.clear()
+
+    def get_active_rule_alert(self) -> dict[str, Any] | None:
+        with self._rule_sentinel_lock:
+            alert = self._rule_sentinel_state.get("active_alert")
+            if not isinstance(alert, dict):
+                return None
+            if str(alert.get("id") or "") and str(alert.get("id")) == str(self._rule_sentinel_state.get("dismissed_alert_id") or ""):
+                return None
+            return dict(alert)
+
+    def dismiss_rule_alert(self, alert_id: str | None = None) -> dict[str, Any]:
+        with self._rule_sentinel_lock:
+            cur = self._rule_sentinel_state.get("active_alert")
+            target_id = str(alert_id or (cur.get("id") if isinstance(cur, dict) else "") or "").strip()
+            if target_id:
+                self._rule_sentinel_state["dismissed_alert_id"] = target_id
+            if isinstance(cur, dict) and (not target_id or str(cur.get("id") or "") == target_id):
+                self._rule_sentinel_state["active_alert"] = None
+            if self._persist_config or self._rule_sentinel_path != RULE_SENTINEL_FILE:
+                save_rule_sentinel_state(self._rule_sentinel_state, self._rule_sentinel_path)
+        self.events.publish("state", {"rule_alert": None})
+        return {"ok": True, "dismissed_id": target_id}
+
+    def _publish_rule_or_throttle_alert(self, *, kind: str, title: str, changes: list[str]) -> dict[str, Any]:
+        now_t = time.time()
+        alert = {
+            "id": f"{kind}_{int(now_t * 1000)}",
+            "kind": kind,  # rule_change | rate_limit
+            "title": title,
+            "changes": list(changes),
+            "summary": "；".join(changes),
+            "detected_at": now_str(),
+            "detected_ts": round(now_t, 3),
+        }
+        with self._rule_sentinel_lock:
+            self._rule_sentinel_state["active_alert"] = alert
+            if self._persist_config or self._rule_sentinel_path != RULE_SENTINEL_FILE:
+                save_rule_sentinel_state(self._rule_sentinel_state, self._rule_sentinel_path)
+        self.events.publish("state", {"rule_alert": dict(alert)})
+        return alert
+
+    def _on_catalogue_throttle_warning(self, hits: int, reason: str) -> None:
+        msg = f"/api/catalogue-status 已连续触发 {hits} 次 429 或慢排队退避（{reason}），平台可能再次收紧了限流策略"
+        log(f"[限流预警] {msg}！")
+        self._publish_rule_or_throttle_alert(
+            kind="rate_limit",
+            title="平台限流突变预警",
+            changes=[msg],
+        )
+
+    def check_platform_rules(self, *, force: bool = False) -> dict[str, Any]:
+        """0-Token 平台规则变动哨兵（默认每 30 分钟低频执行一次，不占 /api/catalogue-status 配额）。"""
+        now_mono = time.monotonic()
+        if not force and self._last_rule_sentinel_mono > 0.0 and (now_mono - self._last_rule_sentinel_mono) < RULE_SENTINEL_INTERVAL_SECONDS:
+            return {"ok": True, "skipped": True, "changes": []}
+        self._last_rule_sentinel_mono = now_mono
+
+        cfg = self.get_config()
+        site = str(cfg.get("site") or DEFAULT_SITE).strip().rstrip("/")
+        login = str(self.get_github_snapshot().get("login") or "").strip()
+
+        tiers_cfg = fetch_platform_scoring_tiers(site, login=login, force=True, timeout=10)
+        if tiers_cfg.get("source") != "live_api":
+            return {"ok": False, "error": "scoring-tiers 实时接口暂不可达", "changes": []}
+
+        # 优先零额外请求复用最近观测到的公开任务接口字段；若尚无观测样本且已有历史题号则做 1 次轻量只读采样
+        observed_fields = get_observed_public_task_schema_keys(site)
+        if not observed_fields:
+            sample_prob, sample_tid = "", ""
+            with self._history_lock:
+                for rec in self._history[:5]:
+                    if rec.get("task_id"):
+                        sample_prob = str(rec.get("problem") or "goldbach")
+                        sample_tid = str(rec.get("task_id") or "")
+                        break
+            if sample_tid:
+                fetch_public_task_live_status(sample_prob, sample_tid, site, force=False, timeout=6.0)
+                observed_fields = get_observed_public_task_schema_keys(site)
+
+        new_snap: dict[str, Any] = {
+            "scoring_tiers": _summarize_scoring_tiers_snapshot(tiers_cfg),
+        }
+        if observed_fields:
+            new_snap["public_task_fields"] = observed_fields
+
+        now_t = time.time()
+        with self._rule_sentinel_lock:
+            old_snap = dict(self._rule_sentinel_state.get("snapshot") or {})
+            if not observed_fields and isinstance(old_snap.get("public_task_fields"), list):
+                new_snap["public_task_fields"] = list(old_snap["public_task_fields"])
+            changes = diff_rule_sentinel_snapshots(old_snap, new_snap) if old_snap else []
+            self._rule_sentinel_state["snapshot"] = new_snap
+            self._rule_sentinel_state["last_checked_at"] = now_str()
+            self._rule_sentinel_state["last_checked_ts"] = round(now_t, 3)
+            if self._persist_config or self._rule_sentinel_path != RULE_SENTINEL_FILE:
+                save_rule_sentinel_state(self._rule_sentinel_state, self._rule_sentinel_path)
+
+        if changes:
+            invalidate_v3_preview_cache()
+            reset_cached_user_tier_profile()
+            log(f"[规则变动] 检测到平台策略调整：{'；'.join(changes)}（已自动清空旧打折缓存并适配最新规则）")
+            alert = self._publish_rule_or_throttle_alert(
+                kind="rule_change",
+                title="检测到平台规则变动",
+                changes=changes,
+            )
+            self.refresh_user_tier_profile_async(force=True)
+            return {"ok": True, "changed": True, "changes": changes, "alert": alert}
+        return {"ok": True, "changed": False, "changes": []}
 
     def _has_overflow_items(self) -> bool:
         with self._overflow_lock:
@@ -9354,7 +10212,7 @@ class MonitorEngine:
                             pass
         except Exception:
             pass
-        # 清理超过 24 小时的历史提交收据（保留仍在后台静默核验池中的路径）
+        # 清理超过 24 小时的历史提交收据（保留仍在后台静默核验池与持久化追踪队列中的路径）
         try:
             with self._bg_verify_lock:
                 keep_paths = {
@@ -9362,6 +10220,14 @@ class MonitorEngine:
                     for e in self._bg_verifications.values()
                     if isinstance(e.get("receipt_path"), Path)
                 }
+            with self._pending_receipts_lock:
+                for e in self._pending_receipts.values():
+                    rp_s = str(e.get("receipt_path") or "").strip()
+                    if rp_s:
+                        try:
+                            keep_paths.add(str(Path(rp_s).resolve()))
+                        except OSError:
+                            pass
             cutoff_wall = time.time() - 86400.0
             scan_dirs = [WORK_DIR]
             if WORKTREES_DIR.is_dir():
@@ -9383,11 +10249,15 @@ class MonitorEngine:
             pass
 
     def _run_background_patrol_tick(self, *, force: bool = False, now_ts: float | None = None) -> bool:
-        """后台独立守护线程单次步进：每次先修剪 60 分钟滑动窗口，再按需巡检在途/排队/待补交。"""
+        """后台独立守护线程单次步进：每次先修剪 60 分钟滑动窗口、按 30 分钟节奏运行平台规则哨兵，再按需巡检在途/排队/待补交。"""
         if self._patrol_stop.is_set() or self.status == "stopping":
             return False
         self.prune_rate_window_and_publish(now_ts=now_ts)
         self._run_periodic_housekeeping()
+        try:
+            self.check_platform_rules(force=False)
+        except Exception:
+            pass
         if not self._has_patrol_targets():
             return False
         now_mono = time.monotonic()
@@ -10291,6 +11161,12 @@ class MonitorEngine:
             log(f"[控制台] 已从本地恢复 {restored_ov} 道持久化排队题，后台独立巡检将自动核验状态。")
             self._patrol_wake.set()
             self._trigger_handoff_if_waiting_async("restore_queue")
+        with self._pending_receipts_lock:
+            restored_pr = len(self._pending_receipts)
+        if restored_pr > 0:
+            log(f"[后台追踪] 已从本地恢复 {restored_pr} 条未结案提交收据，将继续 0-Token 低频追踪最终裁决。")
+            self._ensure_bg_verify_worker_started()
+            self._bg_verify_wake.set()
         self._trigger_periodic_prewarms(initial=True)
         if self.agy_bin:
             threading.Thread(target=self.refresh_models, daemon=True, name="standby-models-fetch").start()
@@ -10298,6 +11174,7 @@ class MonitorEngine:
             threading.Thread(target=self.refresh_quota, daemon=True, name="standby-quota-fetch").start()
         threading.Thread(target=self.check_for_updates, kwargs={"force": False}, daemon=True, name="standby-update-check").start()
         threading.Thread(target=self.refresh_github_status, daemon=True, name="standby-github-status").start()
+        threading.Thread(target=self.check_platform_rules, kwargs={"force": False}, daemon=True, name="standby-rule-sentinel").start()
         log("[控制台] 监控引擎已就绪待命（未自动轮询，点击「开始轮询」后将立即执行首轮扫描）。")
         self.events.publish("state", {"status": self.status, "prewarm": get_prewarm_status()})
         return {"ok": True, "status": self.status, "message": "已进入待命状态"}
@@ -10333,6 +11210,11 @@ class MonitorEngine:
             log(f"[控制台] 已从本地恢复 {restored_ov} 道持久化排队题，后台独立巡检将自动核验状态。")
             self._patrol_wake.set()
             self._trigger_handoff_if_waiting_async("restore_queue")
+        with self._pending_receipts_lock:
+            restored_pr = len(self._pending_receipts)
+        if restored_pr > 0:
+            self._ensure_bg_verify_worker_started()
+            self._bg_verify_wake.set()
         self._trigger_periodic_prewarms(initial=True)
         with self._quota_lock:
             quota_fresh = bool(self._quota.get("available")) and (time.time() - float(self._quota.get("updated_ts") or 0.0)) < 30.0
@@ -10403,6 +11285,7 @@ class MonitorEngine:
         self._resubmit_wake.set()
         self._bg_verify_stop.set()
         self._bg_verify_wake.set()
+        _CATALOGUE_FAST_CLIENT.set_throttle_alert_callback(None)
         with self._status_lock:
             was_stopped = self._status == "stopped"
             self._status = "stopping"
@@ -12309,8 +13192,8 @@ class MonitorEngine:
                 **self._models,
                 "items": [dict(it) for it in (self._models.get("items") or [])],
             }
-        with self._stats_lock:
-            stats_copy = dict(self._session_stats)
+        stats_scopes = self._compute_stats_scopes()
+        stats_copy = dict(stats_scopes["session"])
         with self._log_lock:
             logs_list = list(self._log_buffer)[-max(1, log_limit):]
         with self._history_lock:
@@ -12322,6 +13205,7 @@ class MonitorEngine:
             "server_now": round(time.time(), 3),
             "update_info": self.get_update_info_snapshot(),
             "github": self.get_github_snapshot(),
+            "rule_alert": self.get_active_rule_alert(),
             "status": status,
             "backlog_scanning": backlog_scanning,
             "pid": os.getpid(),
@@ -12336,12 +13220,14 @@ class MonitorEngine:
             "scan": scan_info,
             "slots": self.guard.get_slots_snapshot(int(cfg["wait_timeout"])),
             "bg_verifications": self._get_bg_verifications_snapshot(),
+            "pending_receipts": self._get_pending_receipts_snapshot(),
             "overflow_queue": self._get_overflow_snapshot(),
             "rate_limit": self.get_rate_limit_snapshot(),
             "resubmit_queue": self._get_resubmit_snapshot(),
             "prewarm": get_prewarm_status(),
             "quota": quota_copy,
             "stats": stats_copy,
+            "stats_scopes": stats_scopes,
             "logs": logs_list,
             "history": history_list,
         }

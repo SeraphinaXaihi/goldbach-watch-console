@@ -91,7 +91,7 @@ REMOTE_FORBIDDEN_POST_PATHS = frozenset({
     "/api/github/sync",
 })
 MAX_CONCURRENT_SSE = 32
-HTTP_SOCKET_TIMEOUT_SECONDS = 15.0
+HTTP_SOCKET_TIMEOUT_SECONDS = 30.0
 _TRYCLOUDFLARE_URL_RE = re.compile(r"https://[A-Za-z0-9-]+\.trycloudflare\.com\b")
 THEME_DARK_COLOR = "#0f1219"
 THEME_LIGHT_COLOR = "#ffffff"
@@ -1205,6 +1205,68 @@ def _has_header_ci(headers: Any, name: str) -> bool:
     return bool(_get_headers_all_ci(headers, name))
 
 
+def _normalize_host_port(raw_host: str, *, default_port: int | None = None) -> str:
+    """规范化 Host/Origin netloc：小写化并剥离默认端口（:443 / :80），兼容 IPv6。"""
+    text = str(raw_host or "").strip().strip('"').strip("'").lower()
+    if not text:
+        return ""
+    # 防御误传带协议的值
+    if "://" in text:
+        try:
+            text = (urlparse(text).netloc or "").strip().lower()
+        except Exception:
+            return ""
+    if not text:
+        return ""
+    # IPv6 字面量：[::1]:443 或 [::1]
+    if text.startswith("["):
+        end_idx = text.find("]")
+        if end_idx == -1:
+            return text
+        host_part = text[: end_idx + 1]
+        rest = text[end_idx + 1 :]
+        if rest.startswith(":"):
+            port_str = rest[1:]
+            if default_port is not None and port_str == str(default_port):
+                return host_part
+            if default_port is None and port_str in ("80", "443"):
+                return host_part
+            return f"{host_part}:{port_str}"
+        return host_part
+    if ":" in text:
+        host_part, port_str = text.rsplit(":", 1)
+        if port_str.isdigit():
+            if default_port is not None and port_str == str(default_port):
+                return host_part
+            if default_port is None and port_str in ("80", "443"):
+                return host_part
+    return text
+
+
+def _extract_forwarded_hosts(headers: Any) -> list[str]:
+    """解析反向代理透传的外网主机名（X-Forwarded-Host 与 RFC 7239 Forwarded）。"""
+    hosts: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: str) -> None:
+        norm = _normalize_host_port(val)
+        if norm and norm not in seen:
+            seen.add(norm)
+            hosts.append(norm)
+
+    for raw in _get_headers_all_ci(headers, "X-Forwarded-Host"):
+        for part in raw.split(","):
+            _add(part)
+
+    for raw in _get_headers_all_ci(headers, "Forwarded"):
+        for entry in raw.split(","):
+            for param in entry.split(";"):
+                k, sep, v = param.partition("=")
+                if sep and k.strip().lower() == "host":
+                    _add(v)
+    return hosts
+
+
 def classify_request_access(
     client_ip: str,
     headers: Any,
@@ -1264,6 +1326,7 @@ def classify_request_access(
         "is_https": is_https,
         "has_proxy_header": has_proxy_header,
         "host": host_raw,
+        "forwarded_hosts": _extract_forwarded_hosts(headers),
     }
 
 
@@ -2332,7 +2395,9 @@ def build_remote_login_html(remote_status: dict[str, Any], theme_state: dict[str
         try {{
           var resp = await fetch("/api/remote/login", {{
             method: "POST",
-            headers: {{ "Content-Type": "application/json" }},
+            cache: "no-store",
+            credentials: "same-origin",
+            headers: {{ "Content-Type": "application/json", "Accept": "application/json" }},
             body: JSON.stringify({{ password: val }})
           }});
           var data = await resp.json().catch(function() {{ return {{}}; }});
@@ -2470,7 +2535,7 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         return classify_request_access(client_ip, self.headers, self.server.port, tunnel_mode=t_mode)
 
     def _check_csrf_origin(self, access: dict[str, Any]) -> str | None:
-        """拦截跨站简单 POST（含本地恶意网页 CSRF）：校验 Sec-Fetch-Site 与 Origin 同源性。"""
+        """拦截跨站简单 POST（含本地恶意网页 CSRF）：校验 Sec-Fetch-Site 与 Origin 同源性（兼容反代 X-Forwarded-Host 与默认端口归一化）。"""
         sfs = _get_header_ci(self.headers, "Sec-Fetch-Site").lower()
         if sfs == "cross-site":
             return "安全策略：已拦截跨站写请求（Sec-Fetch-Site: cross-site）"
@@ -2479,16 +2544,41 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             if origin.lower() == "null":
                 return "安全策略：已拦截匿名 Origin 写请求"
             try:
-                origin_host = (urlparse(origin).netloc or "").strip().lower()
+                parsed_origin = urlparse(origin)
+                origin_scheme = (parsed_origin.scheme or "").strip().lower()
+                origin_default_port = 443 if origin_scheme == "https" else (80 if origin_scheme == "http" else None)
+                origin_host = _normalize_host_port(parsed_origin.netloc or "", default_port=origin_default_port)
             except Exception:
                 origin_host = ""
-            req_host = str(access.get("host") or "").strip().lower()
+            req_host_raw = str(access.get("host") or "").strip().lower()
             if not access.get("is_remote"):
                 allowed = {f"127.0.0.1:{self.server.port}", f"localhost:{self.server.port}", f"[::1]:{self.server.port}"}
                 if origin_host not in allowed:
                     return "安全策略：已拦截非本机同源的跨站写请求"
-            elif req_host and origin_host and origin_host != req_host:
-                return "安全策略：已拦截与当前域名不同源的写请求"
+            else:
+                req_default_port = 443 if access.get("is_https") else 80
+                allowed_remote_hosts: set[str] = set()
+                for fh in (access.get("forwarded_hosts") or []):
+                    norm_fh = _normalize_host_port(fh, default_port=req_default_port)
+                    if norm_fh:
+                        allowed_remote_hosts.add(norm_fh)
+                if req_host_raw:
+                    norm_req = _normalize_host_port(req_host_raw, default_port=req_default_port)
+                    local_loopbacks = {
+                        f"127.0.0.1:{self.server.port}",
+                        f"localhost:{self.server.port}",
+                        f"[::1]:{self.server.port}",
+                        "127.0.0.1",
+                        "localhost",
+                        "[::1]",
+                    }
+                    # 当存在外网 X-Forwarded-Host 时，忽略反代重写后的本机回环 Host；否则保留 Host 作为校验基准
+                    if norm_req and (not allowed_remote_hosts or norm_req not in local_loopbacks):
+                        allowed_remote_hosts.add(norm_req)
+                if not origin_host:
+                    return "安全策略：已拦截格式无效的 Origin 写请求"
+                if allowed_remote_hosts and origin_host not in allowed_remote_hosts:
+                    return "安全策略：已拦截与当前域名不同源的写请求"
         return None
 
     def _is_remote_authenticated(self) -> bool:
@@ -2508,7 +2598,12 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache_control)
+        if cache_control == "no-store":
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
+            self.send_header("Expires", "0")
+        else:
+            self.send_header("Cache-Control", cache_control)
         if extra_headers:
             for k, v in extra_headers:
                 self.send_header(k, v)
@@ -2527,6 +2622,7 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(status, "application/json; charset=utf-8", body, extra_headers=extra_headers)
 
     def _read_json_body(self) -> dict[str, Any]:
+        self._body_consumed = True
         raw_len = self.headers.get("Content-Length")
         if not raw_len:
             return {}
@@ -2539,9 +2635,12 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         if length == 0:
             return {}
         ctype = _get_header_ci(self.headers, "Content-Type").lower()
-        if ctype and not ctype.startswith("application/json"):
+        media_type = ctype.split(";", 1)[0].strip() if ctype else ""
+        if media_type and media_type != "application/json":
             raise ValueError("Content-Type 必须为 application/json")
         raw = self.rfile.read(length)
+        if not raw or not raw.strip():
+            return {}
         try:
             data = json.loads(raw.decode("utf-8"))
         except ValueError as exc:
@@ -2549,6 +2648,35 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise ValueError("请求体必须为 JSON 对象")
         return data
+
+    def _drain_unread_post_body(self) -> None:
+        """在无参 POST 路由结束后安全排空未消费的请求体（如 `{}`），防止污染 HTTP/1.1 Keep-Alive 复用连接。"""
+        if getattr(self, "_body_consumed", False):
+            return
+        self._body_consumed = True
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self.close_connection = True
+            return
+        if length <= 0:
+            return
+        if length > MAX_JSON_BODY_BYTES:
+            self.close_connection = True
+            return
+        try:
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    self.close_connection = True
+                    break
+                remaining -= len(chunk)
+        except Exception:
+            self.close_connection = True
 
     def _handle_sse(self, *, is_remote: bool = False, session_token: str = "") -> None:
         if not self.server._sse_sem.acquire(blocking=False):
@@ -2563,7 +2691,8 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+            self.send_header("Pragma", "no-cache")
             self.send_header("Connection", "close")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
@@ -2766,6 +2895,7 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口: {path}"})
 
     def do_POST(self) -> None:  # noqa: N802
+        self._body_consumed = False
         parsed = urlparse(self.path)
         path = parsed.path
         eng = self.server.engine
@@ -2828,6 +2958,11 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/alerts/rule/dismiss":
+                body = self._read_json_body()
+                aid = str(body.get("id") or "").strip() or None
+                self._send_json(HTTPStatus.OK, eng.dismiss_rule_alert(aid))
+                return
             if path == "/api/control/start":
                 self._send_json(HTTPStatus.OK, eng.start())
                 return
@@ -2852,7 +2987,9 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/quota/refresh":
                 quota = eng.refresh_quota()
-                self._send_json(HTTPStatus.OK, {"ok": bool(quota.get("available")), "quota": quota})
+                q_err = str(quota.get("error") or "").strip()
+                q_ok = bool(quota.get("available")) and not bool(q_err)
+                self._send_json(HTTPStatus.OK, {"ok": q_ok, "quota": quota, "error": q_err})
                 return
             if path == "/api/models/refresh":
                 models = eng.refresh_models()
@@ -3011,6 +3148,8 @@ class ConsoleRequestHandler(BaseHTTPRequestHandler):
             _log_startup_error(f"POST {path} 内部异常: {exc!r}")
             err_msg = "服务器内部异常，请稍后重试" if is_remote else str(exc)
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": err_msg})
+        finally:
+            self._drain_unread_post_body()
 
 
 def _merge_web_initial_config(

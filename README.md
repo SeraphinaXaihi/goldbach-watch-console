@@ -1,6 +1,6 @@
 # Goldbach Watch Console
 
-面向 [Goldbach Proofs](https://www.goldbach.tech) 多研究台的 **Lean 4 自动化抢题攻关与本地桌面/Web 控制台**（`v2.1.2`）。
+面向 [Goldbach Proofs](https://www.goldbach.tech) 多研究台的 **Lean 4 自动化抢题攻关与本地桌面/Web 控制台**（`v2.1.3`）。
 
 核心引擎完全基于 **Python 3.10+ 标准库 + 原生单文件 HTML/CSS/JS** 实现，无需强制安装任何第三方 `pip` 或前端包，开箱即用，并 100% 兼容纯命令行（CLI）模式；Windows 下可选安装 `pywebview` 解锁系统原生 Edge WebView2 桌面窗口、专属紫色图标与 0ms 无感深浅标题栏变色。
 
@@ -41,9 +41,15 @@
   - 支持 `1~8` 槽位独立 `git worktree` 并行攻关，面板一键增减槽位数（防误删活跃槽位，扩容自动从队列补位），底层采用 OS 级跨进程槽位互斥锁；
   - [fast_check.py](fast_check.py) 内置 `<0.1s` 纯静态前置拦截（支持 Lean 4 嵌套块注释与字符字面量词法剥离）、OS 内核级跨进程构建锁（超时与异常整树强杀无孤儿进程）、小依赖 `lean.exe -o` 跳过 `lake` 20k trace 扫描与基于传递复合指纹（`v2 .fastsha`）的主仓 `.olean` **0 秒跨槽位复用**（自动清理槽位过期 `.olean` 防 Shadowing）；
   - 支持主仓预编译 GRH 库（`import Main`）只读零冲突共享，按“常规优先、受阻再启”两段式纪律精准注入攻关提示词。
-- **等待态自动让位与持久化接力队列**：
+- **等待态自动让位、0-Token 持久化终态追踪与持久化接力队列**：
   - 排队有题时，已完成直传进入 `status_waiting` 的槽位自动让位，将剩余 10 分钟核验移交独立的后台静默核验池，立即投入下一题攻关且不丢战绩；
+  - 已直传提交但 10 分钟窗口仍未出裁决的 `WAIT_TIMEOUT` 收据自动持久化至 `.watch_tasks_pending_receipts.json`（重启自动恢复），以 **前 30 分钟每 2 分钟 / 30m~2h 每 5 分钟 / 2h~12h 每 10 分钟** 温和退避低频 0-Token 持续追踪（超 12 小时归档），一旦追回 `ACCEPTED` / `SUPERSEDED` / `REJECTED` 自动原地回写历史战报并重算战绩；
   - 溢出接力队列原子持久化至本地（重启与热更新后自动恢复），支持按题号手动检索入队、指定空闲槽位派发、置顶与上限控制，后台独立线程自动清理已关闭/已有人提交的失效题。
+- **轻量平台规则变动哨兵与限流突变预警**：
+  - 每 30 分钟低频 0-Token 巡检平台 `scoring-tiers`（打折开关、豁免项、档位系数/门槛）与公开任务接口关键字段集合，变更时自动清空旧折算缓存动态生效（如 `enabled: false` 即时按全额计分不误伤），并在全局日志与前端可关闭提醒横幅输出 `[规则变动]` 提醒；
+  - 连续触发 `>= 3` 次 `429` 或 Nginx 慢排队退避时自动发出 `[限流预警]` 提醒。
+- **多周期挂机战绩统计与裁剪归档防缩水**：
+  - 战绩卡片标题栏内嵌极简胶囊切换 **`本次` | `近 7 天` | `全部`**（记住选择、默认 `全部`），历史记录超过 200 条上限裁剪前自动将旧记录累加进 `.watch_tasks_stats_archive.json` 归档基数，确保长期累计统计永久准确不缩水。
 - **429 限流保全与零 Token 自动补交**：遭遇 `429: network_submission_limit` 时自动保全成品分支与提交记录至独立待补交槽并释放攻关槽位，按平台近 60 分钟 12 题滑动窗口自动零 Token 静默补交（带瞬时错误指数退避重试与 0-Token 交前复核）。
 - **远程手机监控与公网穿透（出门免 VPN 随时掌控）**：
   - 支持电脑端一键启停，内置 **ngrok 固定域名（推荐 · 无黑框自动拉起与退出清理）**、Cloudflare 临时链接、Cloudflare Tunnel Token 与自建反代 4 种模式；
@@ -117,7 +123,7 @@
 | **三形态日夜主题** | 单按钮循环切换：`浅色`（太阳）→ `深色`（月亮）→ `自动日夜`（带 `A` 微标，本地时间 `07:00~19:00` 浅色、`19:00~次日 07:00` 深色，每 60 秒无感跨界切换） |
 | **分段计分与档位弹窗** | 点击顶栏档位胶囊打开，直连官网全站贡献榜口径对齐个人总分，并实时拉取 `/api/v1/scoring-tiers` 展示当前档位、全额/折算/归零规则、升级下一档位进度条与完整 4 档对照表 |
 | **GitHub 账号弹窗** | 点击顶栏头像胶囊打开，支持多账号一键切换、Device Flow 绑定新账号 / 单独授权平台通行证、手动重同步空闲槽位 Git 署名与安全登出（有活跃攻关槽位时自动拦截防撞车） |
-| **账号额度与战绩总览** | 实时展示双模型组（5h 窗口与周窗口）剩余百分比、重置时间、本次挂机 `ACCEPTED` / 累计实得分 / Token 消耗明细 |
+| **账号额度与战绩总览** | 实时展示双模型组（5h 窗口与周窗口）剩余百分比与重置时间；**挂机战绩**支持标题栏内嵌 **`本次` \| `近 7 天` \| `全部`** 极简胶囊切换（持久化归档防裁剪缩水），原地查看 `ACCEPTED`、累计实得分与 Token 消耗明细 |
 | **并行攻关槽位面板** | 卡片式实时展示每个槽位当前题号、实得分、状态（待命 / 攻关中 / 等待核验 / 已让位）、精确绝对时间戳耗时、流式日志抽屉入口与单槽手动终止按钮；标题栏支持一键增减 `1~8` 槽位 |
 | **溢出接力队列** | 满槽余题按优先级自动入队并本地持久化；支持按题号手动校验入队、指定任意空闲槽位派发、置顶、单题移除；手动终止的槽位会保持空闲不自动抢位，方便手工挑题 |
 | **429 待补交槽** | 展示近 60 分钟通过计数（`N / 12`）与下次可补交倒计时，自动巡检失效题并零 Token 自动补交，亦支持手动触发补交或移出 |
@@ -296,7 +302,10 @@ python fast_check.py --warmup [--repo <主仓库路径>]
 | --- | --- |
 | `.watch_tasks_web_config.json` | Web 控制台持久化的配置参数 |
 | `.watch_tasks_state.json` | 各研究台已见题目 ID 基线快照 |
-| `.watch_tasks_history.json` | 历史战报记录（自动保留最近 200 条） |
+| `.watch_tasks_history.json` | 历史战报记录（自动保留最近 200 条，后台追回终态自动原地回写） |
+| `.watch_tasks_stats_archive.json` | 超出 200 条裁剪前的历史战绩归档基数（确保「全部」周期永久准确不缩水） |
+| `.watch_tasks_pending_receipts.json` | `WAIT_TIMEOUT` 未结案直传收据持久化（0-Token 低频退避追踪最长 12 小时） |
+| `.watch_tasks_rule_sentinel.json` | 平台规则变动哨兵快照与前端提醒关闭状态 |
 | `.watch_tasks_rate_state.json` | 近 60 分钟 12 题滑动窗口与 429 待补交槽持久化状态 |
 | `.watch_tasks_overflow_queue.json` | 溢出接力队列持久化数据 |
 | `.watch_tasks_ui_theme.json` | 浅色 / 深色 / 自动日夜模式持久化状态 |
@@ -319,7 +328,7 @@ python fast_check.py --warmup [--repo <主仓库路径>]
 - **页面与静态资源**：`GET /`、`GET /manifest.webmanifest`、`GET /favicon.svg`、`GET /favicon.ico`、`GET /favicon.png`
 - **健康检查与实时流**：`GET /api/health`、`GET /api/state`、`GET /api/events`（SSE，带 25s 具名 `ping` 心跳与登出/停机 2s 即时断流）
 - **日志查阅**：`GET /api/logs/list`、`GET /api/logs/content?file=<name>&offset=<n>`（严格防路径穿越校验）
-- **运行控制与配置**：`POST /api/control/start`、`POST /api/control/pause`、`POST /api/control/resume`、`POST /api/control/scan`、`POST /api/control/shutdown`（仅本机）、`POST /api/config`、`POST /api/ui/theme`
+- **运行控制与配置**：`POST /api/control/start`、`POST /api/control/pause`、`POST /api/control/resume`、`POST /api/control/scan`、`POST /api/control/shutdown`（仅本机）、`POST /api/config`、`POST /api/ui/theme`、`POST /api/alerts/rule/dismiss`
 - **槽位、队列与存量扫荡**：`POST /api/slots/<n>/terminate`、`POST /api/overflow/remove`、`POST /api/overflow/prioritize`、`POST /api/queue/dispatch`、`POST /api/queue/add_by_id`、`POST /api/tasks/scan_dispatch`
 - **预热、配额与模型目录**：`POST /api/prewarm/git`、`POST /api/prewarm/lean`、`POST /api/quota/refresh`、`POST /api/models/refresh`
 - **429 待补交**：`POST /api/resubmit/trigger`、`POST /api/resubmit/remove`

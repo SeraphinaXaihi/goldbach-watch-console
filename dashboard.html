@@ -650,6 +650,80 @@
     .notice-banner.show { display: flex; }
     .notice-banner.danger { border-color: var(--rose-border); background: var(--rose-soft); color: var(--rose); }
 
+    /* Platform Rule / Throttle Sentinel Lightweight Dismissible Banner */
+    .rule-alert-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--amber-border);
+      background: var(--amber-soft);
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.45;
+    }
+    .rule-alert-banner.show { display: flex; flex-wrap: wrap; }
+    .rule-alert-banner.kind-rate-limit {
+      border-color: var(--rose-border);
+      background: var(--rose-soft);
+    }
+    .rule-alert-main {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1 1 260px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .rule-alert-text {
+      color: var(--text);
+      font-weight: 500;
+      overflow-wrap: anywhere;
+    }
+    .rule-alert-time {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    /* Compact Multi-Period Stats Scope Switcher (embedded in Stats card header) */
+    .stats-scope-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .stats-scope-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      padding: 4px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .stats-scope-btn:hover { color: var(--text); }
+    .stats-scope-btn.active {
+      background: var(--surface);
+      color: var(--accent);
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
+    }
+    [data-theme="dark"] .stats-scope-btn.active {
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+
     /* Cards */
     .card {
       background: var(--surface);
@@ -2981,6 +3055,15 @@
       <button id="btnBannerRetry" class="btn btn-sm" type="button" style="display:none;">重新连接</button>
     </div>
 
+    <div id="ruleAlertBanner" class="rule-alert-banner" role="status" aria-live="polite">
+      <div class="rule-alert-main">
+        <span id="ruleAlertTag" class="tag tag-amber">规则变动</span>
+        <span id="ruleAlertText" class="rule-alert-text"></span>
+        <span id="ruleAlertTime" class="rule-alert-time tabular"></span>
+      </div>
+      <button id="btnDismissRuleAlert" class="btn btn-sm" type="button" title="关闭此条提醒">知道了</button>
+    </div>
+
     <!-- Section 2A: Account Quota & Session Stats (2-column widescreen) -->
     <section class="metrics-top-grid">
       <!-- Dual Model Group Quota -->
@@ -3003,12 +3086,17 @@
         </div>
       </div>
 
-      <!-- Session Stats -->
+      <!-- Multi-Period Session / 7d / All Stats -->
       <div class="card">
         <div class="card-hd">
           <div class="card-title">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
-            <span>本次挂机战绩</span>
+            <span>挂机战绩</span>
+            <div id="statsScopeTabs" class="stats-scope-tabs" role="tablist" aria-label="战绩统计周期">
+              <button class="stats-scope-btn" type="button" role="tab" data-stats-scope="session" aria-selected="false">本次</button>
+              <button class="stats-scope-btn" type="button" role="tab" data-stats-scope="7d" aria-selected="false">近 7 天</button>
+              <button class="stats-scope-btn active" type="button" role="tab" data-stats-scope="all" aria-selected="true">全部</button>
+            </div>
           </div>
           <div class="card-meta tabular" id="statsMeta">总运行 0 题</div>
         </div>
@@ -3482,7 +3570,7 @@
       <div class="modal-bd">
         <div class="update-ver-row">
           <div class="update-ver-meta tabular">
-            <span>当前版本：<strong id="updCurVer">v2.1.2</strong></span>
+            <span>当前版本：<strong id="updCurVer">v2.1.3</strong></span>
             <span>·</span>
             <span>最新版本：<strong id="updLatestVer">检测中...</strong></span>
           </div>
@@ -3779,9 +3867,19 @@
       };
       const MAX_TASK_LOG_LINES = 1200;
       const MAX_TASK_LOG_BATCHES = 6;
+      const STATS_SCOPE_KEY = "goldbach_stats_scope_v1";
+
+      function loadSavedStatsScope() {
+        try {
+          const v = String(localStorage.getItem(STATS_SCOPE_KEY) || "").trim();
+          if (v === "session" || v === "7d" || v === "all") return v;
+        } catch {}
+        return "all";
+      }
 
       const app = {
         state: null,
+        statsScope: loadSavedStatsScope(),
         logs: [],
         logIds: new Set(),
         logLevelFilter: "all",
@@ -4119,18 +4217,43 @@
       }
 
       async function apiRequest(path, { method = "GET", body = null, signal = undefined } = {}) {
-        const opts = { method, headers: {} };
+        const upperMethod = String(method || "GET").toUpperCase();
+        const opts = {
+          method: upperMethod,
+          cache: "no-store",
+          credentials: "same-origin",
+          headers: {
+            "Accept": "application/json",
+            "Cache-Control": "no-cache",
+          },
+        };
         if (signal) opts.signal = signal;
-        if (body !== null) {
+        if (upperMethod !== "GET" && upperMethod !== "HEAD") {
           opts.headers["Content-Type"] = "application/json";
-          opts.body = JSON.stringify(body);
+          opts.body = JSON.stringify(body === null || body === undefined ? {} : body);
         }
-        const resp = await fetch(path, opts);
+        let resp;
+        try {
+          resp = await fetch(path, opts);
+        } catch (err) {
+          if (err && err.name === "AbortError") throw err;
+          return {
+            ok: false,
+            status: 0,
+            networkError: true,
+            data: { ok: false, error: "网络连接异常，请检查网络或远程隧道连接" },
+          };
+        }
         let data = null;
         try {
           data = await resp.json();
         } catch {
-          data = { ok: false, error: `HTTP ${resp.status}` };
+          const fallbackMsg = resp.status === 403
+            ? "请求被安全策略拒绝（HTTP 403）"
+            : (resp.status === 502 || resp.status === 503 || resp.status === 504
+              ? `远程隧道或后台服务响应异常（HTTP ${resp.status}）`
+              : `服务端响应异常（HTTP ${resp.status}）`);
+          data = { ok: false, error: fallbackMsg };
         }
         if (resp.status === 401 && (app.isRemote || (data && data.auth_required))) {
           handleRemoteUnauthorized();
@@ -4582,7 +4705,11 @@
             app.state.models = models;
             syncQuickModelControls();
           }
-          if (models && models.source === "live") {
+          if (!res.ok) {
+            if (res.status !== 401) {
+              toast(`模型同步失败：${(res.data && res.data.error) || `HTTP ${res.status}`}`, "error", 4200);
+            }
+          } else if (models && models.source === "live") {
             const count = Array.isArray(models.items) ? models.items.length : 0;
             toast(`已同步 ${count} 个可用模型`, "success", 2800);
           } else {
@@ -5465,9 +5592,11 @@
               const g = res.data.github;
               toast(g.logged_in ? `GitHub 状态已刷新：@${g.login}` : "当前未登录 GitHub 账号", "info", 2800);
             }
-          } else if (showToast) {
-            toast((res.data && res.data.error) || "刷新 GitHub 状态失败", "warn", 3500);
+          } else if (showToast && res.status !== 401) {
+            toast((res.data && res.data.error) || "刷新 GitHub 状态失败", "error", 3800);
           }
+        } catch (err) {
+          if (showToast) toast(`刷新 GitHub 状态异常：${err && err.message ? err.message : "网络错误"}`, "error", 3800);
         } finally {
           app.ghActionBusy = false;
           renderGithubModal();
@@ -5600,7 +5729,7 @@
       function renderUpdateBadge() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.2").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.3").replace(/^v/i, "");
         document.title = `Goldbach Watch Console · v${curVer}`;
         const verBtn = $("btnVersionBadge");
         if (verBtn) verBtn.textContent = `v${curVer}`;
@@ -5623,7 +5752,7 @@
       function renderUpdateModalContent() {
         const s = app.state || {};
         const upd = (s.update_info && typeof s.update_info === "object") ? s.update_info : {};
-        const curVer = String(upd.current_version || s.app_version || "2.1.2").replace(/^v/i, "");
+        const curVer = String(upd.current_version || s.app_version || "2.1.3").replace(/^v/i, "");
         const latestVer = String(upd.latest_version || "").replace(/^v/i, "");
         $("updCurVer").textContent = `v${curVer}`;
         $("updLatestVer").textContent = latestVer ? `v${latestVer}` : (upd.checked ? "暂无可用发布" : "未检查");
@@ -5697,9 +5826,11 @@
             } else if (force && res.data.error) {
               toast(res.data.error, "warn", 4200);
             }
-          } else if (force) {
-            toast("检查更新失败，请稍后重试", "warn", 3600);
+          } else if (force && res.status !== 401) {
+            toast((res.data && res.data.error) || "检查更新失败，请稍后重试", "error", 3800);
           }
+        } catch (err) {
+          if (force) toast(`检查更新异常：${err && err.message ? err.message : "网络错误"}`, "error", 3800);
         } finally {
           app.updateChecking = false;
           renderUpdateModalContent();
@@ -5873,8 +6004,68 @@
         $("quotaContainer").innerHTML = html;
       }
 
+      function renderRuleAlert() {
+        const box = $("ruleAlertBanner");
+        if (!box) return;
+        const alert = app.state && app.state.rule_alert;
+        if (!alert || typeof alert !== "object" || (!alert.summary && !(Array.isArray(alert.changes) && alert.changes.length))) {
+          box.classList.remove("show", "kind-rate-limit");
+          return;
+        }
+        const isRateLimit = alert.kind === "rate_limit";
+        box.classList.toggle("kind-rate-limit", isRateLimit);
+        const tag = $("ruleAlertTag");
+        if (tag) {
+          tag.className = `tag ${isRateLimit ? "tag-rose" : "tag-amber"}`;
+          tag.textContent = isRateLimit ? "限流预警" : "规则变动";
+        }
+        const txt = $("ruleAlertText");
+        if (txt) {
+          const summary = alert.summary || (Array.isArray(alert.changes) ? alert.changes.join("；") : "");
+          txt.textContent = summary;
+        }
+        const tm = $("ruleAlertTime");
+        if (tm) {
+          tm.textContent = alert.detected_at ? `观测于 ${String(alert.detected_at).slice(5, 16)}` : "";
+        }
+        box.classList.add("show");
+      }
+
+      async function dismissRuleAlert() {
+        const alert = app.state && app.state.rule_alert;
+        const aid = alert && alert.id ? String(alert.id) : "";
+        if (app.state) app.state.rule_alert = null;
+        renderRuleAlert();
+        const res = await apiRequest("/api/alerts/rule/dismiss", {
+          method: "POST",
+          body: aid ? { id: aid } : {},
+        });
+        if (!res.ok && res.status !== 401) {
+          toast((res.data && res.data.error) || "关闭提醒失败，稍后可重试", "warn", 3200);
+        }
+      }
+
+      function setStatsScope(scope) {
+        const norm = (scope === "session" || scope === "7d" || scope === "all") ? scope : "all";
+        app.statsScope = norm;
+        try { localStorage.setItem(STATS_SCOPE_KEY, norm); } catch {}
+        renderStats();
+      }
+
       function renderStats() {
-        const st = (app.state && app.state.stats) || {};
+        const scope = (app.statsScope === "session" || app.statsScope === "7d" || app.statsScope === "all") ? app.statsScope : "all";
+        const tabs = $("statsScopeTabs");
+        if (tabs) {
+          tabs.querySelectorAll("[data-stats-scope]").forEach((btn) => {
+            const active = btn.dataset.statsScope === scope;
+            btn.classList.toggle("active", active);
+            btn.setAttribute("aria-selected", active ? "true" : "false");
+          });
+        }
+        const scopes = app.state && app.state.stats_scopes;
+        const st = (scopes && typeof scopes === "object" && scopes[scope])
+          ? scopes[scope]
+          : ((app.state && app.state.stats) || {});
         $("kpiAccepted").textContent = String(st.accepted || 0);
         $("kpiPoints").textContent = `+${st.total_points || 0}`;
         $("kpiTokens").textContent = fmtTokens(st.total_tokens || 0);
@@ -6069,6 +6260,8 @@
           } else {
             toast(`已缩减至 ${next} 个并行槽位`, "success", 2800);
           }
+        } catch (err) {
+          toast(`调整槽位数量异常：${err && err.message ? err.message : "网络异常"}`, "error", 4200);
         } finally {
           app.slotStepBusy = false;
           renderSlotStepper((app.state && app.state.config) || {});
@@ -6581,11 +6774,11 @@
         const rules = [
           [/(\[预筛跳过\]|SKIPPED|CLOSED)/g, "hl-slate"],
           [/(\[接力补位\]|\[接力跳过\]|\[控制台\])/g, "hl-indigo"],
-          [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|\[分值校准\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
-          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\]|\[后台核验\]|\[账号\]|\[前置熔断\])/g, "hl-teal"],
+          [/(\[抢占释放\]|\[等待超时\]|\[等待监听\]|\[在途熔断\]|\[429补交\]|\[CLI容错\]|\[分值校准\]|\[规则变动\]|RATE_LIMITED|PREEMPTED|WAIT_TIMEOUT|SUPERSEDED)/g, "hl-amber"],
+          [/(\[队列清理\]|\[存量扫荡\]|\[后台巡检\]|\[版本更新\]|\[后台核验\]|\[后台追踪\]|\[账号\]|\[前置熔断\])/g, "hl-teal"],
           [/(\[Git预热\]|\[Git自愈\]|\[Lean预热\]|\[Windows兼容\])/g, "hl-violet"],
           [/(\[手动派发\]|\[手动入队\]|ACCEPTED|权威核验通过|权威核验已通过)/g, "hl-emerald"],
-          [/(\[手动终止\]|REJECTED|TERMINATED|PERM_DENIED|ERROR)/g, "hl-rose"],
+          [/(\[手动终止\]|\[限流预警\]|REJECTED|TERMINATED|PERM_DENIED|ERROR)/g, "hl-rose"],
         ];
         for (const [re, cls] of rules) {
           s = s.replace(re, `<span class="hl-tag ${cls}">$1</span>`);
@@ -6655,9 +6848,14 @@
       }
 
       /* ---------- Per-Task Log Viewer ---------- */
-      async function refreshTaskLogList(preserveSelection = true) {
+      async function refreshTaskLogList(preserveSelection = true, { manual = false } = {}) {
         const res = await apiRequest("/api/logs/list?limit=150");
-        if (!res.ok || !res.data || !res.data.ok) return;
+        if (!res.ok || !res.data || !res.data.ok) {
+          if (manual && res.status !== 401) {
+            toast((res.data && res.data.error) || `刷新日志列表失败（HTTP ${res.status || "网络异常"}）`, "error", 3800);
+          }
+          return false;
+        }
         const files = res.data.files || [];
         const sel = $("taskLogSelect");
         const prev = preserveSelection ? (app.taskLogFile || sel.value) : "";
@@ -6674,6 +6872,10 @@
         } else {
           setUiSelectValue("taskLogSelect", "", { silent: true });
         }
+        if (manual) {
+          toast(`日志列表已刷新（共 ${files.length} 份）`, "info", 2200);
+        }
+        return true;
       }
 
       function appendTaskLogText(chunkText, reset = false) {
@@ -6748,8 +6950,10 @@
           const res = await apiRequest(url, { signal: controller.signal });
           if (mySeq !== app.taskLogReqSeq || myFile !== app.taskLogFile) return;
           if (!res.ok || !res.data || !res.data.ok) {
+            const errMsg = (res.data && res.data.error) || `读取日志失败（HTTP ${res.status || "网络异常"}）`;
             if (reset) {
-              $("taskLogStream").innerHTML = `<div class="empty-state" style="margin:24px 0;color:var(--rose);">${escHtml((res.data && res.data.error) || "读取日志失败")}</div>`;
+              $("taskLogStream").innerHTML = `<div class="empty-state" style="margin:24px 0;color:var(--rose);">${escHtml(errMsg)}</div>`;
+              if (res.status !== 401) toast(errMsg, "error", 3800);
             }
             return;
           }
@@ -7008,6 +7212,8 @@
           if (d.warning) {
             toast(`模型提示：${d.warning}`, "warn", 5200);
           }
+        } catch (err) {
+          toast(`保存设置异常：${err && err.message ? err.message : "网络错误"}`, "error", 4500);
         } finally {
           btn.disabled = false;
         }
@@ -7036,6 +7242,7 @@
             }
           }
           renderHeader();
+          renderRuleAlert();
           renderQuota();
           renderStats();
           renderPrewarm();
@@ -7056,6 +7263,9 @@
         if ("app_version" in patch) { app.state.app_version = patch.app_version; dirty.add("update"); }
         if (patch.update_info && typeof patch.update_info === "object") { app.state.update_info = patch.update_info; dirty.add("update"); }
         if (patch.github && typeof patch.github === "object") { app.state.github = patch.github; dirty.add("github"); }
+        if ("rule_alert" in patch) { app.state.rule_alert = patch.rule_alert || null; dirty.add("ruleAlert"); }
+        if (patch.stats_scopes && typeof patch.stats_scopes === "object") { app.state.stats_scopes = patch.stats_scopes; dirty.add("stats"); }
+        if (Array.isArray(patch.pending_receipts)) { app.state.pending_receipts = patch.pending_receipts; }
         if ("backlog_scanning" in patch) { app.state.backlog_scanning = Boolean(patch.backlog_scanning); dirty.add("header"); }
         if ("config" in patch) { app.state.config = patch.config; dirty.add("header"); dirty.add("slots"); dirty.add("queue"); dirty.add("settings"); }
         if ("resolved_model" in patch) { app.state.resolved_model = patch.resolved_model; dirty.add("header"); }
@@ -7098,6 +7308,8 @@
 
         if (dirty.has("remote")) renderRemoteAccessUI();
         if (dirty.has("header")) renderHeader();
+        if (dirty.has("ruleAlert")) renderRuleAlert();
+        if (dirty.has("stats")) renderStats();
         if (dirty.has("update")) renderUpdateBadge();
         if (dirty.has("github")) renderGithubBadge();
         if (dirty.has("prewarm")) renderPrewarm();
@@ -7225,13 +7437,17 @@
             if (app.state) {
               if (d.record) {
                 const list = app.state.history || [];
-                if (!list.some((x) => x.id === d.record.id)) {
+                const existIdx = list.findIndex((x) => x.id === d.record.id);
+                if (existIdx >= 0) {
+                  list[existIdx] = d.record;
+                } else if (!d.updated) {
                   list.unshift(d.record);
                   if (list.length > 200) list.length = 200;
-                  app.state.history = list;
                 }
+                app.state.history = list;
               }
               if (d.stats) app.state.stats = d.stats;
+              if (d.stats_scopes && typeof d.stats_scopes === "object") app.state.stats_scopes = d.stats_scopes;
               renderStats();
               renderHistory();
               if (app.activeTab === "taskLog") refreshTaskLogList(true);
@@ -7518,37 +7734,83 @@
           connectSSE();
         });
 
+        if ($("btnDismissRuleAlert")) {
+          $("btnDismissRuleAlert").addEventListener("click", () => dismissRuleAlert());
+        }
+
+        if ($("statsScopeTabs")) {
+          $("statsScopeTabs").addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-stats-scope]");
+            if (!btn || !btn.dataset.statsScope) return;
+            setStatsScope(btn.dataset.statsScope);
+          });
+        }
+
         $("btnToggleRun").addEventListener("click", async () => {
-          const st = (app.state && app.state.status) || "stopped";
-          const endpoint = st === "running"
-            ? "/api/control/pause"
-            : (st === "paused" ? "/api/control/resume" : "/api/control/start");
-          const res = await apiRequest(endpoint, { method: "POST" });
-          if (res.ok && res.data && res.data.ok) {
-            toast(res.data.message || "操作成功", "success");
-          } else {
-            toast((res.data && (res.data.message || res.data.error)) || "操作失败", "error");
+          const btn = $("btnToggleRun");
+          if (btn.disabled || app.shuttingDown) return;
+          btn.disabled = true;
+          try {
+            const st = (app.state && app.state.status) || "stopped";
+            const endpoint = st === "running"
+              ? "/api/control/pause"
+              : (st === "paused" ? "/api/control/resume" : "/api/control/start");
+            const res = await apiRequest(endpoint, { method: "POST" });
+            if (res.ok && res.data && res.data.ok) {
+              toast(res.data.message || "操作成功", "success");
+            } else if (res.status !== 401) {
+              toast((res.data && (res.data.error || res.data.message)) || `操作失败（HTTP ${res.status || "网络异常"}）`, "error", 4200);
+            }
+          } catch (err) {
+            toast(`操作异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            btn.disabled = false;
+            renderHeader();
           }
         });
 
         $("btnScanNow").addEventListener("click", async () => {
-          const res = await apiRequest("/api/control/scan", { method: "POST" });
-          toast((res.data && (res.data.message || res.data.error)) || "已触发扫描", res.ok && res.data && res.data.ok ? "info" : "warn");
+          const btn = $("btnScanNow");
+          if (btn.disabled || app.shuttingDown) return;
+          btn.disabled = true;
+          try {
+            const res = await apiRequest("/api/control/scan", { method: "POST" });
+            if (res.ok && res.data && res.data.ok) {
+              toast(res.data.message || "已触发立即扫描", "info");
+            } else if (res.status !== 401) {
+              toast((res.data && (res.data.error || res.data.message)) || `触发扫描失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
+            }
+          } catch (err) {
+            toast(`触发扫描异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            btn.disabled = false;
+            renderHeader();
+          }
         });
 
         $("btnScanBacklog").addEventListener("click", async () => {
           if (!app.state || app.state.backlog_scanning || app.shuttingDown) return;
           app.state.backlog_scanning = true;
           renderHeader();
-          const res = await apiRequest("/api/tasks/scan_dispatch", { method: "POST" });
-          if (res.ok && res.data && res.data.ok) {
-            toast(res.data.message || "已开始扫描存量开放题...", "info", 3200);
-          } else {
-            if (!(res.data && res.data.busy)) {
+          try {
+            const res = await apiRequest("/api/tasks/scan_dispatch", { method: "POST" });
+            if (res.ok && res.data && res.data.ok) {
+              toast(res.data.message || "已开始扫描存量开放题...", "info", 3200);
+            } else {
+              if (!(res.data && res.data.busy)) {
+                app.state.backlog_scanning = false;
+                renderHeader();
+              }
+              if (res.status !== 401) {
+                toast((res.data && (res.data.error || res.data.message)) || `触发存量扫描失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
+              }
+            }
+          } catch (err) {
+            if (app.state) {
               app.state.backlog_scanning = false;
               renderHeader();
             }
-            toast((res.data && (res.data.message || res.data.error)) || "触发存量扫描失败", "warn", 3800);
+            toast(`触发存量扫描异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
           }
         });
 
@@ -7573,25 +7835,35 @@
         });
 
         $("btnRefreshQuota").addEventListener("click", async () => {
-          if (app.quotaLoading) return;
+          if (app.quotaLoading || app.shuttingDown) return;
           app.quotaLoading = true;
           $("btnRefreshQuota").disabled = true;
           $("quotaSpinIcon").classList.add("spin");
           try {
             const res = await apiRequest("/api/quota/refresh", { method: "POST" });
+            if (!res.ok) {
+              if (res.status !== 401) {
+                const errText = (res.data && (res.data.error || res.data.message)) || `请求失败（HTTP ${res.status || "网络异常"}）`;
+                toast(`刷新额度失败：${errText}`, "error", 4500);
+              }
+              return;
+            }
             const q = res.data && res.data.quota;
-            if (q && app.state) {
+            if (q && typeof q === "object") {
+              if (!app.state) app.state = {};
               app.state.quota = q;
               renderQuota();
             }
-            const qErr = q && q.error;
-            if (res.ok && res.data && res.data.ok && !qErr) {
+            const qErr = (q && q.error) || (res.data && res.data.error) || "";
+            if (res.data && res.data.ok && !qErr) {
               toast("账号额度已刷新", "success");
             } else if (q && q.groups && Object.keys(q.groups).length > 0) {
-              toast(`额度刷新失败（${qErr || "请求超时"}），已保留上次有效配额`, "warn", 4200);
+              toast(`额度刷新失败（${qErr || "请求超时"}），已保留上次有效配额`, "warn", 4500);
             } else {
-              toast(`额度刷新未成功：${qErr || "请检查本机 AI 客户端登录状态"}`, "warn", 4200);
+              toast(`额度刷新失败：${qErr || "请检查本机 AI 客户端登录状态"}`, "error", 4500);
             }
+          } catch (err) {
+            toast(`刷新额度异常：${err && err.message ? err.message : "网络连接失败"}`, "error", 4500);
           } finally {
             app.quotaLoading = false;
             $("btnRefreshQuota").disabled = false;
@@ -7600,13 +7872,41 @@
         });
 
         $("btnPrewarmGit").addEventListener("click", async () => {
-          const res = await apiRequest("/api/prewarm/git", { method: "POST" });
-          toast((res.data && res.data.message) || "已触发 Git 预热", res.data && res.data.ok ? "info" : "warn");
+          const btn = $("btnPrewarmGit");
+          if (btn.disabled || app.shuttingDown) return;
+          btn.disabled = true;
+          try {
+            const res = await apiRequest("/api/prewarm/git", { method: "POST" });
+            if (res.ok && res.data && res.data.ok) {
+              toast(res.data.message || "已触发 Git 预热", "info");
+            } else if (res.status !== 401) {
+              toast((res.data && (res.data.error || res.data.message)) || `触发 Git 预热失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
+            }
+          } catch (err) {
+            toast(`触发 Git 预热异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            btn.disabled = false;
+            renderPrewarm();
+          }
         });
 
         $("btnPrewarmLean").addEventListener("click", async () => {
-          const res = await apiRequest("/api/prewarm/lean", { method: "POST" });
-          toast((res.data && res.data.message) || "已触发 Lean 预热", res.data && res.data.ok ? "info" : "warn");
+          const btn = $("btnPrewarmLean");
+          if (btn.disabled || app.shuttingDown) return;
+          btn.disabled = true;
+          try {
+            const res = await apiRequest("/api/prewarm/lean", { method: "POST" });
+            if (res.ok && res.data && res.data.ok) {
+              toast(res.data.message || "已触发 Lean 预热", "info");
+            } else if (res.status !== 401) {
+              toast((res.data && (res.data.error || res.data.message)) || `触发 Lean 预热失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
+            }
+          } catch (err) {
+            toast(`触发 Lean 预热异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            btn.disabled = false;
+            renderPrewarm();
+          }
         });
 
         // Slots delegated clicks (copy ID / open log / terminate slot)
@@ -7633,8 +7933,16 @@
               confirmLabel: "终止槽位",
               danger: true,
               onConfirm: async () => {
-                const res = await apiRequest(`/api/slots/${slotIdx}/terminate`, { method: "POST" });
-                toast((res.data && (res.data.message || res.data.error)) || "已发送终止请求", res.ok && res.data && res.data.ok ? "warn" : "error");
+                try {
+                  const res = await apiRequest(`/api/slots/${slotIdx}/terminate`, { method: "POST" });
+                  if (res.ok && res.data && res.data.ok) {
+                    toast(res.data.message || `已发送终止槽位 #${slotIdx} 请求`, "warn");
+                  } else if (res.status !== 401) {
+                    toast((res.data && (res.data.error || res.data.message)) || `终止槽位失败（HTTP ${res.status || "网络异常"}）`, "error", 4200);
+                  }
+                } catch (err) {
+                  toast(`终止槽位异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+                }
               },
             });
           }
@@ -7668,9 +7976,11 @@
                 }
               }
               toast(res.data.message || (act === "trigger" ? `已触发 ${tid} 立即补交` : `已移出 ${tid}`), act === "trigger" ? "info" : "success", 3200);
-            } else {
-              toast((res.data && (res.data.error || res.data.message)) || "操作失败", "warn", 4000);
+            } else if (res.status !== 401) {
+              toast((res.data && (res.data.error || res.data.message)) || `操作失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
             }
+          } catch (err) {
+            toast(`待补交操作异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
           } finally {
             app.resubmitBusyTid = "";
             renderResubmitQueue();
@@ -7737,21 +8047,30 @@
           const problem = btn.dataset.ovProb;
           const task_id = btn.dataset.ovTid;
           const endpoint = act === "prioritize" ? "/api/overflow/prioritize" : "/api/overflow/remove";
-          const res = await apiRequest(endpoint, { method: "POST", body: { problem, task_id } });
-          if (res.ok && res.data && res.data.ok) {
-            if (app.state && Array.isArray(res.data.overflow_queue)) {
-              app.state.overflow_queue = res.data.overflow_queue;
-              app.syncWallMs = Date.now();
-              renderOverflowQueue();
+          btn.disabled = true;
+          try {
+            const res = await apiRequest(endpoint, { method: "POST", body: { problem, task_id } });
+            if (res.ok && res.data && res.data.ok) {
+              if (app.state && Array.isArray(res.data.overflow_queue)) {
+                app.state.overflow_queue = res.data.overflow_queue;
+                app.syncWallMs = Date.now();
+                renderOverflowQueue();
+              }
+              toast(act === "prioritize" ? `已置顶 ${task_id}` : `已移出 ${task_id}`, "success");
+            } else {
+              if (app.state && res.data && Array.isArray(res.data.overflow_queue)) {
+                app.state.overflow_queue = res.data.overflow_queue;
+                app.syncWallMs = Date.now();
+                renderOverflowQueue();
+              }
+              if (res.status !== 401) {
+                toast((res.data && (res.data.error || res.data.message)) || `队列操作失败（HTTP ${res.status || "网络异常"}）`, res.ok ? "warn" : "error", 4200);
+              }
             }
-            toast(act === "prioritize" ? `已置顶 ${task_id}` : `已移出 ${task_id}`, "success");
-          } else {
-            if (app.state && res.data && Array.isArray(res.data.overflow_queue)) {
-              app.state.overflow_queue = res.data.overflow_queue;
-              app.syncWallMs = Date.now();
-              renderOverflowQueue();
-            }
-            toast((res.data && (res.data.message || res.data.error)) || "队列操作失败", "warn");
+          } catch (err) {
+            toast(`队列操作异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            if (btn.isConnected) btn.disabled = false;
           }
         });
 
@@ -7769,21 +8088,39 @@
             toast("至少需要保留 1 个已启用的研究台", "warn");
             return;
           }
-          const res = await apiRequest("/api/config", { method: "POST", body: { problems: nextProblems } });
-          if (res.ok && res.data && res.data.ok) {
-            toast(`${chk.checked ? "已启用" : "已停用"}研究台 [${prob}]（当前启用 ${nextProblems.length} 个）`, "success", 2400);
-          } else {
+          try {
+            const res = await apiRequest("/api/config", { method: "POST", body: { problems: nextProblems } });
+            if (res.ok && res.data && res.data.ok) {
+              toast(`${chk.checked ? "已启用" : "已停用"}研究台 [${prob}]（当前启用 ${nextProblems.length} 个）`, "success", 2400);
+            } else {
+              chk.checked = !chk.checked;
+              if (res.status !== 401) {
+                toast(`更新研究台失败：${(res.data && res.data.error) || `HTTP ${res.status || "网络异常"}`}`, "error", 4200);
+              }
+            }
+          } catch (err) {
             chk.checked = !chk.checked;
-            toast(`更新研究台失败：${(res.data && res.data.error) || "未知错误"}`, "error");
+            toast(`更新研究台异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
           }
         });
 
         $("btnEnableAllDesks").addEventListener("click", async () => {
           if (!app.state || !app.state.desks) return;
-          const allProbs = app.state.desks.map((d) => d.problem);
-          const res = await apiRequest("/api/config", { method: "POST", body: { problems: allProbs } });
-          if (res.ok && res.data && res.data.ok) {
-            toast(`已启用全部 ${allProbs.length} 个研究台`, "success");
+          const btn = $("btnEnableAllDesks");
+          if (btn.disabled) return;
+          btn.disabled = true;
+          try {
+            const allProbs = app.state.desks.map((d) => d.problem);
+            const res = await apiRequest("/api/config", { method: "POST", body: { problems: allProbs } });
+            if (res.ok && res.data && res.data.ok) {
+              toast(`已启用全部 ${allProbs.length} 个研究台`, "success");
+            } else if (res.status !== 401) {
+              toast(`启用全部研究台失败：${(res.data && res.data.error) || `HTTP ${res.status || "网络异常"}`}`, "error", 4200);
+            }
+          } catch (err) {
+            toast(`启用全部研究台异常：${err && err.message ? err.message : "网络错误"}`, "error", 4200);
+          } finally {
+            btn.disabled = false;
           }
         });
 
@@ -7825,12 +8162,23 @@
           pollTaskLogOnce(true);
           startTaskLogPolling();
         });
-        $("btnRefreshLogList").addEventListener("click", () => refreshTaskLogList(true));
-        $("btnReloadTaskLog").addEventListener("click", () => {
-          if (app.taskLogFile) {
-            app.taskLogOffset = 0;
-            pollTaskLogOnce(true);
+        $("btnRefreshLogList").addEventListener("click", async () => {
+          const btn = $("btnRefreshLogList");
+          if (btn.disabled) return;
+          btn.disabled = true;
+          try {
+            await refreshTaskLogList(true, { manual: true });
+          } finally {
+            btn.disabled = false;
           }
+        });
+        $("btnReloadTaskLog").addEventListener("click", () => {
+          if (!app.taskLogFile) {
+            toast("请先选择一份单题日志文件", "info", 2200);
+            return;
+          }
+          app.taskLogOffset = 0;
+          pollTaskLogOnce(true);
         });
 
         // History filters & open log button
